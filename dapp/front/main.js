@@ -16648,6 +16648,18 @@ const route = () => {
 window.addEventListener('hashchange', route);
 if (TACP.on) tacPageSet(true);
 viewTitle();
+// Pool v2 (preview, off unless ?poolv2=1 or localStorage "tacit-pool-v2" is "1"): its card after the balances, keyed by the sign-in's v2 root
+// (never the earlier Tacit key; a sign-in without one shows that), its chain reads on the private route and its spends through __tacitRelayFetch
+if (new URLSearchParams(location.search).get('poolv2') === '1' || (() => { try { return localStorage.getItem('tacit-pool-v2') === '1'; } catch { return false; } })()) {
+  import('/pool-v2/card.js').then((m) => {
+    const sec = document.createElement('section');
+    sec.id = 'pool-v2';
+    sec.setAttribute('aria-label', 'Private pool v2');
+    const at = $('#dash');
+    if (at) at.after(sec); else document.body.append(sec);
+    m.mountPoolV2Card(sec, { getRoot: () => S.key?.v2Root ?? null, getProvider: () => window.ethereum ?? null });
+  }).catch(() => {});
+}
 if (document.documentElement.dataset.page === 'spx') {
   const SPX = '0xe0f63a424a4439cbe457d80e4f4b51ad25b2c56c';
   if (!(SWC.url && SWC.ask)) SWC.ask = xtShieldAsk(SPX);
