@@ -1430,6 +1430,45 @@ library Poseidon2BLS {
         }
     }
 
+    /// Roots of empty subtrees of a tree with leaf 0: z[0] = 0, z[i + 1] = h2(0, z[i], z[i]), up to z[32].
+    function zeros() internal pure returns (uint256[33] memory z) {
+        assembly ("memory-safe") {
+            mstore(add(z, 0), 0x0000000000000000000000000000000000000000000000000000000000000000)
+            mstore(add(z, 32), 0x44fbea4934de59fe3dea4bb6ce5f053fe967f8c43a872b343a6d12fe40d75ca3)
+            mstore(add(z, 64), 0x1642477fce8a9cfc7fef8c1adac8bb6212a12603545af958b6fa28f0099cdf1e)
+            mstore(add(z, 96), 0x30ac7c720131f3ab706f3c8542a0ecdd6ca65b0f690cbea695b699fb2a6a0a6b)
+            mstore(add(z, 128), 0x1b77bf7ac411fce6d426830b37d45538533f4d422abc631e0ab095c131653c42)
+            mstore(add(z, 160), 0x35ef26816308a993ec4bdc059c5753de1b792a0474e6c30cf46a29d035506a3a)
+            mstore(add(z, 192), 0x6cfa534e73a33a304512246a2ab77aff5344b9daa3faf5b8f15bc8fc68f198a9)
+            mstore(add(z, 224), 0x38418ba5a74e6f30e23eba6826389291aefe737299492f107fc4c4abfbfc7cc3)
+            mstore(add(z, 256), 0x08850b54f0d59cd27cab12c647e9f1ac4178dadd204c736d56e15b85f0ae4583)
+            mstore(add(z, 288), 0x392d22a3613fa7b387ed55d2940943b980193eb41ffaa106c2932b7af0d76220)
+            mstore(add(z, 320), 0x392c09fcf43aa455ef508c5beb9c726ad3e952c7ec3baff9ea44eb297ad99fd5)
+            mstore(add(z, 352), 0x0164d758d2b0bdcb7cb0b3a62a6c03c6b92362f59b60b2a3faf83ac4aaba70df)
+            mstore(add(z, 384), 0x1a1835631248c7dbdca5164de0a1b389bd13cd11bc42f452da6d8c0632ccdc71)
+            mstore(add(z, 416), 0x71f8fbaf61f7986563be39b29581f68b2c5c25cf1cd0077a7827225f0c6d9fa7)
+            mstore(add(z, 448), 0x0127342f867453345a3a05063f35ef9e471f585c76103996fae75f72649e360a)
+            mstore(add(z, 480), 0x158dd495b3a9358ca5d17c4180c3a4bed395dbf66ea80ddb90dea17d03c6c0b9)
+            mstore(add(z, 512), 0x12a803692e17fc7c3d54b69914fb42ecf37d612d4b30dafe4f036d1befffdef7)
+            mstore(add(z, 544), 0x312deae6064b96895f5da33f8696eeb02cdfb99b526afb728d6fd0293a915d27)
+            mstore(add(z, 576), 0x185efe84b45cc5d28ec3d1f4eaab9741da4091a8dc7f3657893493ffbddb4933)
+            mstore(add(z, 608), 0x4a3bd6a123a5931bc63a083742381fbced3efcd1051e1d69f0acff33f4fe7050)
+            mstore(add(z, 640), 0x1931808ab59925b096f13cd24414f3628e064b23345b05686806cfeb9e7ad71f)
+            mstore(add(z, 672), 0x0a44edc1fb5c4d2c113d70614b2447d0b92236b45b5968ca124dec1e26b2ca12)
+            mstore(add(z, 704), 0x05d1dab59336d736b91c409fee9fb3b822b6d12f55154248d64087a6e5973ad4)
+            mstore(add(z, 736), 0x6d92cda989cce27a9c7fbc2a0eda43380a51d7c7f304b5d61687d4b7573beed8)
+            mstore(add(z, 768), 0x5c93a294a00272594bd038c49e2cc5bc12d88b1ded14330e19ebf7ebed7f8838)
+            mstore(add(z, 800), 0x3977ae6b25ba214df4744a5b2e445ebee9ef5093684a26731946320b407a7096)
+            mstore(add(z, 832), 0x3a7b8d10eb0bec81969eb2caead2c016c3899ce83f35e7eaf4b11880977fbd0f)
+            mstore(add(z, 864), 0x595402c8e94bd7701020bd7dbc77229a0900edf41cdb3d285b01f979370b7073)
+            mstore(add(z, 896), 0x1de490d6423ec522bf6fbd139eb0736ddaa4aa5f6663c4ab97018f920bd45085)
+            mstore(add(z, 928), 0x1512e432d7dff8474bb7a3a857ad426d7905a8ca4442a93bfb6dfef994870d49)
+            mstore(add(z, 960), 0x166f1abf7ae8782a433c9a3d8fcd2836c841324bcce4ae3aef484eb96c549ff7)
+            mstore(add(z, 992), 0x689f5faf1260dcc388670df87cfce735b8f37c91bd5c3cbbb86b7a1f81042321)
+            mstore(add(z, 1024), 0x6d95ae588d6c75947417a6509c159b787eedc227eeb3d478a18ed7cabfd0f634)
+        }
+    }
+
     /// The full t = 3 permutation, for the vector tests.
     function permute3(uint256 a, uint256 b, uint256 c) internal pure returns (uint256 o0, uint256 o1, uint256 o2) {
         assembly ("memory-safe") {

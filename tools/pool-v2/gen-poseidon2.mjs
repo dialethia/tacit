@@ -105,6 +105,11 @@ function P2_DIAG4_M_1() {
   writeFileSync(join(ROOT, 'dapp/circuits/pool-v2/poseidon2_constants.circom'), circom);
 }
 
+// Roots of empty subtrees (leaf 0), from the JS implementation that reads the constants just written.
+const { h2: jsH2, TAG } = await import('../../dapp/pool-v2/poseidon2-bls.js');
+const ZEROS = [0n];
+for (let i = 0; i < 32; i++) ZEROS.push(jsH2(TAG.NODE, ZEROS[i], ZEROS[i]));
+
 // ---------- Solidity (Yul, unrolled) ----------
 {
   const P = 'p';
@@ -227,6 +232,13 @@ ${indent(body3, 12)}
             let sum := 0
 ${indent(body4, 12)}
             out := s0
+        }
+    }
+
+    /// Roots of empty subtrees of a tree with leaf 0: z[0] = 0, z[i + 1] = h2(0, z[i], z[i]), up to z[32].
+    function zeros() internal pure returns (uint256[33] memory z) {
+        assembly ("memory-safe") {
+${ZEROS.map((v, i) => `            mstore(add(z, ${i * 32}), ${hex(v)})`).join('\n')}
         }
     }
 
