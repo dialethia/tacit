@@ -265,5 +265,10 @@ contract ShieldBoxTest is Test {
         g = gasleft();
         boxes.complete(i, _memo());
         emit log_named_uint("complete, ETH, box exists", g - gasleft());
+        bytes memory memo = _memo();
+        vm.prank(payer);
+        g = gasleft();
+        pool.shield{value: 1 ether}(ETH, 1e8, 0xabc, memo);
+        emit log_named_uint("pool.shield, ETH, direct (same tree state class)", g - gasleft());
     }
 }

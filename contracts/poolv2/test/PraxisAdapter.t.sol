@@ -381,6 +381,19 @@ contract PraxisAdapterTest is Test {
         assertFalse(pool.spent(79));
     }
 
+    function test_gas() public {
+        uint256 g = gasleft();
+        _book(K1, 1);
+        emit log_named_uint("book (PraxisPool.book + intent, 1,152-byte memo in the event)", g - gasleft());
+        assertTrue(_bookAndDeposit(K2)); // the first insert, out of the way
+        praxis.deposit(K1, "", "", SIZE, "", new bytes32[](0), 0, 0);
+        bytes memory memo = _memo(1);
+        vm.prank(keeper);
+        g = gasleft();
+        adapter.settle(K1, memo);
+        emit log_named_uint("settle (approve + shield txBTC + intent)", g - gasleft());
+    }
+
     // ─────────── helpers ───────────
 
     /// The root of a tree holding (leaf, 0) at index 0.
