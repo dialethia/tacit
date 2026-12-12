@@ -35451,7 +35451,7 @@ function governanceApi() {
       return _govPostWeightProof(q(`/governance/proposal/${id}/vote`), { kind: 'private', choice, weight_envelope: envHex }, 'vote', { onWait, fetchImpl: _govRoutedFetch });
     },
 
-    async votePublic(id, choice, choiceLabel) {
+    async votePublic(id, choice, choiceLabel, { onWait } = {}) {
       const provider = _ethProvider();
       const addr = ethWallet?.state?.address;
       if (!provider || !addr) throw new Error('connect an Ethereum wallet to vote publicly');
@@ -35460,13 +35460,20 @@ function governanceApi() {
       const a = '0x' + String(addr).replace(/^0x/, '');
       const sig = await provider.request({ method: 'personal_sign', params: [msgHex, a] });
       if (typeof sig !== 'string' || !sig.startsWith('0x')) throw new Error('wallet returned invalid signature');
-      const r = await fetch(q(`/governance/proposal/${id}/vote`), {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ kind: 'public', choice, eth_sig: sig }),
-      });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j.error || `vote failed (${r.status})`);
-      return j;
+      // The API counts the TAC delegated to this address a page of holders at a time, and answers 503 { counting, retry_after } and records nothing
+      // until it has them all. The same signed vote is sent again after the wait, for up to two minutes.
+      const t0 = Date.now();
+      for (;;) {
+        const r = await fetch(q(`/governance/proposal/${id}/vote`), {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ kind: 'public', choice, eth_sig: sig }),
+        });
+        const j = await r.json().catch(() => ({}));
+        if (r.ok) return j;
+        if (r.status !== 503 || !j.counting || Date.now() - t0 > 120e3) throw new Error(j.error || `vote failed (${r.status})`);
+        if (typeof onWait === 'function') onWait(Number(j.progress?.read) || 0);
+        await new Promise((res) => setTimeout(res, Math.min(20, Math.max(1, Number(j.retry_after) || 3)) * 1000));
+      }
     },
 
     async finalize(id) {
