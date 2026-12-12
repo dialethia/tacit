@@ -36,7 +36,7 @@ export const MAX_DATA = 16_384; // bytes of calldata: a spend with two memos and
 // What each contract kind takes.
 export const KIND_FN = Object.freeze({ pool: 'transact', escrow: 'lock', v2Router: 'run', swapRouter: 'run', adapter: 'redeem' });
 // Gas to price a quote with, before the proof exists (measured on anvil, section 5.3 of the design: transact 2 out 0.91M; router 1.35M).
-export const DEFAULT_GAS = Object.freeze({ pool: 950_000, escrow: 900_000, v2Router: 900_000, swapRouter: 1_400_000, adapter: 450_000 });
+export const DEFAULT_GAS = Object.freeze({ pool: 1_150_000, escrow: 900_000, v2Router: 900_000, swapRouter: 1_400_000, adapter: 450_000 });
 
 export class RelayError extends Error {
   constructor(status, message, extra = {}) { super(message); this.status = status; Object.assign(this, extra); }

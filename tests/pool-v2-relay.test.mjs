@@ -59,7 +59,7 @@ async function account(st, fee) {
   const [qs, q] = await call('POST', '/pool-v2/relay/quote', { chainId: chain, to: pool, asset: '1' });
   assert.equal(qs, 200); assert.equal(q.relayer, R.relayer); assert.ok(BigInt(q.fee) > 0n);
   const terms = R.sender.terms();
-  assert.equal(BigInt(q.fee), (950_000n * BigInt(terms.gasPriceWei) * 12_500n + UNIT * 10_000n - 1n) / (UNIT * 10_000n), 'the fee is the pool gas at the quoted price, with 25% margin, rounded up');
+  assert.equal(BigInt(q.fee), (1_150_000n * BigInt(terms.gasPriceWei) * 12_500n + UNIT * 10_000n - 1n) / (UNIT * 10_000n), 'the fee is the pool gas at the quoted price, with 25% margin, rounded up');
   assert.equal((await call('POST', '/pool-v2/relay/quote', { chainId: chain, to: accounts[5], asset: '1' }))[0], 400);
   assert.equal((await call('POST', '/pool-v2/relay/quote', { chainId: chain, to: pool, asset: '2' }))[0], 400);
   assert.equal((await call('POST', '/pool-v2/relay/submit', { chainId: '1', to: pool, data: '0x00' }))[0], 503, 'no relayer on mainnet here');

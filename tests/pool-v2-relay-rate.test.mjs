@@ -57,15 +57,15 @@ await t('agreeing, fresh sources: txBTC fees quoted in sats at the feed\'s rate'
   assert.equal(info.assets['5'].weiPerUnit, '333333333300');
   assert.equal(weiPerUnitOf({ num: 3_333_333_333n, den: 100_000_000n }), 333_333_333_300n);
   assert.equal(info.gasPriceWei, String(3n * GWEI)); // base fee doubled plus the tip
-  // 950,000 gas at 3 gwei with the 25 % quote margin, in sats, rounded up: 3.5625e15 wei / 333,333,333,300 wei = 10,687.5…
+  // 1,150,000 gas at 3 gwei with the 25 % quote margin, in sats, rounded up: 4.3125e15 wei / 333,333,333,300 wei = 12,937.5…
   const q = quote(info, 5);
-  assert.equal(q.fee, String((950_000n * 3n * GWEI * 12_500n + 333_333_333_300n * 10_000n - 1n) / (333_333_333_300n * 10_000n)));
-  assert.equal(q.fee, '10688');
-  assert.equal(quote(info, 1).fee, String((950_000n * 3n * GWEI * 12_500n) / (10n ** 10n * 10_000n))); // ETH as before (exact here)
+  assert.equal(q.fee, String((1_150_000n * 3n * GWEI * 12_500n + 333_333_333_300n * 10_000n - 1n) / (333_333_333_300n * 10_000n)));
+  assert.equal(q.fee, '12938');
+  assert.equal(quote(info, 1).fee, String((1_150_000n * 3n * GWEI * 12_500n) / (10n ** 10n * 10_000n))); // ETH as before (exact here)
   // the API and the sender take a spend whose fee covers the gas at the rate, and refuse one under it
-  assert.equal(checkSubmit(info, { chainId: '1', to: POOL, data: spend(10_688n) }).asset, '5');
+  assert.equal(checkSubmit(info, { chainId: '1', to: POOL, data: spend(12_938n) }).asset, '5');
   const low = refusal(() => checkSubmit(info, { chainId: '1', to: POOL, data: spend(8_000n) }));
-  assert.equal(low.status, 402); assert.equal(low.needFee, '8551'); // 2.85e15 wei at cost, rounded up
+  assert.equal(low.status, 402); assert.equal(low.needFee, '10351'); // 3.45e15 wei at cost, rounded up
 });
 
 await t('one source off by more than 1 %: dropped as an outlier while the other two agree', async () => {
