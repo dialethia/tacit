@@ -93,3 +93,115 @@ contract RefusesEth {
         revert("no");
     }
 }
+
+/// txBTC as PraxisPool issues it: 18 decimals, minted and burned only by its pool.
+contract MockPraxisToken is ERC20 {
+    address public immutable minter = msg.sender;
+
+    function name() public pure override returns (string memory) {
+        return "Mock txBTC";
+    }
+
+    function symbol() public pure override returns (string memory) {
+        return "txBTC";
+    }
+
+    function mint(address to, uint256 amount) external {
+        require(msg.sender == minter, "minter");
+        _mint(to, amount);
+    }
+
+    function burn(address from, uint256 amount) external {
+        require(msg.sender == minter, "minter");
+        _burn(from, amount);
+    }
+}
+
+/// PraxisLocks without Bitcoin: `claim` takes the reserver's word for a payment of `sats`.
+contract MockPraxisLocks {
+    struct Lock {
+        address holder;
+        uint64 sats;
+        address reserver;
+        bytes32 deposit;
+        bytes32 redeemKey;
+    }
+
+    mapping(bytes32 => Lock) public locks;
+
+    function reserve(bytes32 k) external {
+        require(locks[k].reserver == address(0), "Taken");
+        locks[k].reserver = msg.sender;
+    }
+
+    function claim(bytes32 k, uint64 sats) external {
+        Lock storage l = locks[k];
+        require(l.reserver == msg.sender, "NotReserver");
+        require(l.deposit == 0, "AlreadyClaimed");
+        l.holder = msg.sender;
+        l.sats = sats;
+        l.deposit = keccak256(abi.encode(k, sats));
+    }
+
+    function burn(bytes32 k, bytes32 redeemKey) external {
+        Lock storage l = locks[k];
+        require(l.holder == msg.sender, "NotHolder");
+        require(redeemKey != 0, "Zero");
+        l.holder = address(0);
+        l.redeemKey = redeemKey;
+    }
+}
+
+/// PraxisPool's book / deposit / redeem (praxis/sol/src/PraxisPool.sol) over MockPraxisLocks. `deposit` keeps the real
+/// signature; `height` stands in for the sats the payment carried.
+contract MockPraxisPool {
+    uint256 public constant UNIT_SCALE = 1e10;
+    MockPraxisLocks public immutable locks;
+    MockPraxisToken public immutable token;
+    uint64 public immutable size;
+    mapping(bytes32 => address) public bookedBy;
+
+    constructor(uint64 size_) {
+        size = size_;
+        locks = new MockPraxisLocks();
+        token = new MockPraxisToken();
+    }
+
+    function list(bytes32 k) external {
+        locks.reserve(k);
+    }
+
+    function _listed(bytes32 k) internal view returns (bool) {
+        (,, address reserver,,) = locks.locks(k);
+        return reserver == address(this);
+    }
+
+    function book(bytes32 k) external {
+        require(_listed(k), "NotListed");
+        require(bookedBy[k] == address(0), "Taken");
+        bookedBy[k] = msg.sender;
+    }
+
+    function deposit(
+        bytes32 k,
+        bytes calldata,
+        bytes calldata,
+        uint256 height,
+        bytes calldata,
+        bytes32[] calldata,
+        uint256,
+        uint256
+    ) external {
+        address to = bookedBy[k];
+        require(to != address(0), "NotBooked");
+        locks.claim(k, uint64(height));
+        require(height >= size, "TooSmall");
+        token.mint(to, size * UNIT_SCALE);
+    }
+
+    function redeem(bytes32 k, bytes32 redeemKey) external {
+        require(_listed(k), "NotListed");
+        token.burn(msg.sender, size * UNIT_SCALE);
+        locks.burn(k, redeemKey);
+    }
+}
