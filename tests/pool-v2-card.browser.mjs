@@ -5,19 +5,21 @@
 // Also: the card stays off without the flag, and a sign-in with no v2 root gets no keys.
 //
 // What stands in for production: the page's chain reads go to the node directly (rpcFetch with no keeper named), and `__tacitRelayFetch` is a
-// plain fetch to tests/pool-v2-anvil.mjs's relayer stand-in on the same origin (in the app it is the private route's sealed fetch, and no
-// relay server handles /pool-v2/relay/* yet).
+// plain fetch to the same origin, which hands /pool-v2/relay/* to the relayer as it runs in production (tests/pool-v2-anvil.mjs startRelay:
+// the API on the Node harness and the sender's loop); in the app it is the private route's sealed fetch to api.tacit.finance.
 //   PLAYWRIGHT=<path to playwright-core> node tests/pool-v2-card.browser.mjs
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join, normalize, extname } from 'node:path';
-import { startPool, missing, ROOT, UNIT } from './pool-v2-anvil.mjs';
+import { startPool, startRelay, missing, ROOT, UNIT } from './pool-v2-anvil.mjs';
+import { formatUnits, parseUnits } from '../dapp/pool-v2/card.js';
 
 if (missing().length) { console.log(`skip: ${missing().join(', ')} missing`); process.exit(0); }
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT || '/Users/z/zFi/node_modules/playwright-core');
 const P = await startPool({ port: Number(process.env.PORT || 18548) });
+const R = await startRelay(P);
 const DAPP = join(ROOT, 'dapp');
 const HARNESS = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>tacit pool v2</title></head><body><main id="m"></main>
 <script type="module">
@@ -35,8 +37,8 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { 'content-type': 'application/json' }); return res.end(await r.text());
     }
     if (path.startsWith('/pool-v2/relay/')) {
-      const [status, j] = await P.relayHandle(path, req.method === 'POST' ? JSON.parse(await body(req)) : null);
-      res.writeHead(status, { 'content-type': 'application/json' }); return res.end(JSON.stringify(j));
+      const r = await fetch(R.api + req.url, req.method === 'POST' ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: await body(req) } : {});
+      res.writeHead(r.status, { 'content-type': 'application/json' }); return res.end(await r.text());
     }
     const file = normalize(join(DAPP, path));
     if (!file.startsWith(DAPP + '/')) { res.writeHead(403); return res.end(); }
@@ -84,6 +86,8 @@ const waitStatus = (page, prefix, timeout = 600_000) => page.waitForFunction((p)
   return s?.textContent.startsWith(p);
 }, prefix, { timeout, polling: 500 });
 const ok = (name, extra = '') => console.log(`ok - ${name}${extra ? `  (${extra})` : ''}`);
+// the relayer's fee, read off the status line ("… Relayer fee 0.0022 ETH. Transaction 0x…"), in units
+const feeOf = async (page) => parseUnits((await page.locator('[data-pv2="status"]').textContent()).match(/Relayer fee ([0-9.]+) ETH/)[1]);
 
 // the flag, and a sign-in without a v2 root
 {
@@ -98,14 +102,14 @@ const ok = (name, extra = '') => console.log(`ok - ${name}${extra ? `  (${extra}
   ok('the card is off without the flag, and gives no keys to a sign-in without a v2 root');
 }
 
-// Alice shields 0.015 ETH from her Ethereum account
+// Alice shields 0.05 ETH from her Ethereum account
 const alice = await open(ROOT_A, aliceEoa);
 await waitBalance(alice.page, '0');
-await alice.page.fill('#pv2-sa', '0.015');
+await alice.page.fill('#pv2-sa', '0.05');
 await alice.page.click('form[data-pv2="shield"] button');
-await waitStatus(alice.page, 'Shielded 0.015 ETH', 60_000);
-assert.equal(await balance(alice.page), '0.015');
-ok('Alice clicks Shield: 0.015 ETH in pool v2');
+await waitStatus(alice.page, 'Shielded 0.05 ETH', 60_000);
+assert.equal(await balance(alice.page), '0.05');
+ok('Alice clicks Shield: 0.05 ETH in pool v2');
 
 // Bob's address, read off his card
 const bob = await open(ROOT_B, bobEoa);
@@ -113,39 +117,43 @@ await waitBalance(bob.page, '0');
 const bobAddress = await bob.page.inputValue('#pv2-addr');
 assert.ok(bobAddress.startsWith('tacitp2:') && bobAddress.length === 8 + 2508);
 
-// Alice sends Bob 0.006 ETH privately: the proof is made in her page
+// Alice sends Bob 0.02 ETH privately: the proof is made in her page, the relayer sends it
 let t0 = Date.now();
 await alice.page.fill('#pv2-to', bobAddress);
-await alice.page.fill('form[data-pv2="send"] input[name="amount"]', '0.006');
+await alice.page.fill('form[data-pv2="send"] input[name="amount"]', '0.02');
 await alice.page.click('form[data-pv2="send"] button');
 await waitStatus(alice.page, 'Sent.');
-assert.equal(await balance(alice.page), '0.00899');
+const aliceLeft = formatUnits(5_000_000n - 2_000_000n - await feeOf(alice.page));
+assert.equal(await balance(alice.page), aliceLeft);
 ok('Alice clicks Send to Bob\'s address: proven in the page, sent by the relayer', `${Date.now() - t0} ms; ${await alice.page.locator('[data-pv2="status"]').textContent()}`);
 await alice.ctx.close();
 
-// Bob refreshes and withdraws 0.005 ETH to an Ethereum address
+// Bob refreshes and withdraws 0.01 ETH to an Ethereum address
 await bob.page.click('[data-pv2="refresh"]');
-await waitBalance(bob.page, '0.006');
+await waitBalance(bob.page, '0.02');
 const payee = '0x00000000000000000000000000000000000b0b02';
 t0 = Date.now();
 await bob.page.fill('#pv2-wd', payee);
-await bob.page.fill('form[data-pv2="withdraw"] input[name="amount"]', '0.005');
+await bob.page.fill('form[data-pv2="withdraw"] input[name="amount"]', '0.01');
 await bob.page.click('form[data-pv2="withdraw"] button');
 await waitStatus(bob.page, 'Withdrawn.');
-assert.equal(await balance(bob.page), '0.00099');
-assert.equal(await P.balanceOf(payee), 500_000n * UNIT);
-ok('Bob clicks Refresh, sees 0.006, clicks Withdraw: 0.005 ETH at the Ethereum address', `${Date.now() - t0} ms`);
+assert.equal(await balance(bob.page), formatUnits(2_000_000n - 1_000_000n - await feeOf(bob.page)));
+assert.equal(await P.balanceOf(payee), 1_000_000n * UNIT);
+ok('Bob clicks Refresh, sees 0.02, clicks Withdraw: 0.01 ETH at the Ethereum address', `${Date.now() - t0} ms`);
 await bob.ctx.close();
 
-// a fresh browser with Alice's root alone finds her change
+// a fresh browser with Alice's root alone finds her change; "Look further for deposits" finds nothing more and keeps it
 const again = await open(ROOT_A, aliceEoa);
-await waitBalance(again.page, '0.00899');
+await waitBalance(again.page, aliceLeft);
+await again.page.click('[data-pv2="further"]');
+await waitStatus(again.page, 'Nothing more found');
+assert.equal(await balance(again.page), aliceLeft);
 await again.ctx.close();
-ok('a fresh browser with Alice\'s root alone shows 0.00899');
+ok(`a fresh browser with Alice's root alone shows ${aliceLeft}; looking further finds nothing more`);
 
 assert.deepEqual(foreign, [], 'the page asked nothing of any other host');
 await browser.close();
 server.close();
-P.stop();
+R.stop(); P.stop();
 console.log('pool-v2 card click-through: passed');
 process.exit(0);

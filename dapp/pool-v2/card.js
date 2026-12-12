@@ -1,8 +1,9 @@
 // The pool v2 card (preview, behind a flag): the wallet's address and ETH balance in pool v2, and shield, send and withdraw.
 //
-// Off unless `?poolv2=1` is in the URL or localStorage "tacit-pool-v2" is "1". The pool it talks to comes from `globalThis.__tacitPoolV2` or
-// localStorage "tacit-pool-v2-config" ({ chainId, pool, deployBlock, rpc, keeper, api, wasm, zkey }); none is deployed yet, so with
-// neither the card says so. Keys come from the sign-in's v2 root (`getRoot`), never from the earlier Tacit key.
+// Off unless `?poolv2=1` is in the URL or localStorage "tacit-pool-v2" is "1". The pool it talks to comes from `globalThis.__tacitPoolV2`,
+// localStorage "tacit-pool-v2-config" ({ chainId, pool, deployBlock, rpc, keeper, api, wasm, wasmSha256?, zkey, zkeySha256?, logStep? }), or
+// else deployments.js's entry for its chain; with none the card says pool v2 is not deployed. Keys come from the sign-in's v2 root (`getRoot`),
+// never from the earlier Tacit key.
 // Chain reads go through `fetchRpc` (the host passes its private-route reader); spends go to the relayer through `__tacitRelayFetch` only
 // (relay.js); a shield is the person's own public transaction, sent by their Ethereum wallet (`getProvider`, EIP-1193).
 import { createPoolV2Wallet } from './wallet.js';
@@ -11,6 +12,8 @@ import { makeRelay } from './relay.js';
 import { makeProver } from './spend.js';
 import { ETH_UNIT } from './model.js';
 import { SEL } from './abi.js';
+import { WIDE_GAP } from './scan.js';
+import { deploymentConfig } from './deployments.js';
 
 export const FLAG = 'tacit-pool-v2';
 const ETH = 1n;
@@ -24,7 +27,8 @@ export function poolV2Enabled() {
 }
 export function poolV2Config() {
   if (globalThis.__tacitPoolV2?.pool) return globalThis.__tacitPoolV2;
-  try { const c = JSON.parse(globalThis.localStorage?.getItem('tacit-pool-v2-config') || 'null'); return c?.pool ? c : null; } catch { return null; }
+  try { const c = JSON.parse(globalThis.localStorage?.getItem('tacit-pool-v2-config') || 'null'); if (c?.pool) return c; } catch {}
+  return deploymentConfig();
 }
 
 export const formatUnits = (u) => {
@@ -78,15 +82,30 @@ export function mountPoolV2Card(el, host = {}) {
   const fetchRpc = host.fetchRpc ?? (async (u, i) => (routed ||= await import('../private-route.js').then((m) => m.rpcFetch(config.keeper ?? null, { sensitive: namesOwn })))(u, i));
   const rpc = makeRpc(config.rpc, fetchRpc);
   const snark = host.snarkjs ? Promise.resolve(host.snarkjs) : import('../vendor/tacit-mixer.min.js').then((m) => m.snarkjs);
-  const prove = async (input) => makeProver({ snarkjs: await snark, wasm: config.wasm, zkey: config.zkey, singleThread: !!config.singleThread })(input);
+  // the circuit and proving key: with a sha256 in the config (wasmSha256, zkeySha256: what dapp/pool-v2/deployments.js pins) the bytes are
+  // fetched once and checked before any proof is made with them; without one, snarkjs reads the URL itself (the local test setups)
+  const pinned = (url, sha) => {
+    if (!sha) return url;
+    let got = null;
+    return () => (got ||= (async () => {
+      const b = new Uint8Array(await (await fetch(url, { cache: 'force-cache' })).arrayBuffer());
+      const h = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', b)), (x) => x.toString(16).padStart(2, '0')).join('');
+      if (h !== String(sha).toLowerCase().replace(/^0x/, '')) throw new Error(`${url} is not the pinned file (sha256 ${h.slice(0, 12)}…)`);
+      return b;
+    })().catch((e) => { got = null; throw e; }));
+  };
+  const wasm = pinned(config.wasm, config.wasmSha256), zkey = pinned(config.zkey, config.zkeySha256);
+  const prove = async (input) => makeProver({
+    snarkjs: await snark, wasm: typeof wasm === 'function' ? await wasm() : wasm, zkey: typeof zkey === 'function' ? await zkey() : zkey, singleThread: !!config.singleThread,
+  })(input);
   const store = { get: (k) => globalThis.localStorage?.getItem(k), set: (k, v) => globalThis.localStorage?.setItem(k, v) };
   const w = createPoolV2Wallet({ root, chainId: BigInt(config.chainId), pool: config.pool, deployBlock: BigInt(config.deployBlock ?? 0), rpc,
-    relay: makeRelay({ api: config.api, chainId: Number(config.chainId) }), prove, store });
+    relay: makeRelay({ api: config.api, chainId: Number(config.chainId) }), prove, store, ...(config.logStep ? { logStep: BigInt(config.logStep) } : {}) });
 
   card.innerHTML = `<h2 id="pv2-h">Private pool v2</h2>
 <div><div class="pv2-bal" data-pv2="balance" aria-live="polite">…</div><div>ETH in pool v2</div></div>
 <div><label for="pv2-addr">Your pool v2 address</label><textarea id="pv2-addr" readonly data-pv2="address">${esc(w.address)}</textarea>
-<div class="pv2-row"><button type="button" data-pv2="copy">Copy address</button><button type="button" data-pv2="refresh">Refresh</button></div></div>
+<div class="pv2-row"><button type="button" data-pv2="copy">Copy address</button><button type="button" data-pv2="refresh">Refresh</button><button type="button" data-pv2="further" title="A new device finds deposits up to 20 numbers past the last one it found. This looks ${WIDE_GAP} past.">Look further for deposits</button></div></div>
 <form data-pv2="shield"><label for="pv2-sa">Shield ETH from your Ethereum wallet</label><div class="pv2-row"><input id="pv2-sa" name="amount" inputmode="decimal" placeholder="0.01" autocomplete="off"><button>Shield</button></div></form>
 <form data-pv2="send"><label for="pv2-to">Send privately to a pool v2 address</label><textarea id="pv2-to" name="to" placeholder="tacitp2:…"></textarea><div class="pv2-row"><input name="amount" inputmode="decimal" placeholder="0.01" autocomplete="off" aria-label="Amount to send in ETH"><button>Send</button></div></form>
 <form data-pv2="withdraw"><label for="pv2-wd">Withdraw to an Ethereum address</label><input id="pv2-wd" name="to" placeholder="0x…" autocomplete="off"><div class="pv2-row"><input name="amount" inputmode="decimal" placeholder="0.01" autocomplete="off" aria-label="Amount to withdraw in ETH"><button>Withdraw</button></div></form>
@@ -117,6 +136,12 @@ export function mountPoolV2Card(el, host = {}) {
 
   $('copy').addEventListener('click', () => { navigator.clipboard?.writeText(w.address).then(() => status('Address copied'), () => status('Select the address and copy it', true)); });
   $('refresh').addEventListener('click', run('Reading pool v2…', async () => ''));
+  $('further').addEventListener('click', run('Reading pool v2 from its first block…', async () => {
+    const had = w.balance(ETH);
+    await w.rescan({ gap: WIDE_GAP });
+    const more = w.balance(ETH) - had;
+    return more > 0n ? `Found ${formatUnits(more)} ETH more` : 'Nothing more found';
+  }));
   $('shield').addEventListener('submit', run('Waiting for your Ethereum wallet…', async (f) => {
     const units = parseUnits(f.amount.value);
     const eth = host.getProvider?.();
@@ -129,15 +154,23 @@ export function mountPoolV2Card(el, host = {}) {
     f.reset();
     return `Shielded ${formatUnits(units)} ETH`;
   }));
+  // the relayer keeps a spend and sends it on its next round: follow it until it is mined
+  async function landed(r, f) {
+    f.reset();
+    status('Proven. The relayer is sending it…');
+    const st = await r.settled();
+    if (st.state === 'landed') return st.txHash;
+    if (st.state === 'refused') throw new Error(`The relayer did not send it (${st.error || 'refused'}). Nothing was spent; try again.`);
+    if (st.state === 'failed') throw new Error(`It did not go through (${st.error || 'failed'}). Nothing was spent; try again.`);
+    throw new Error('The relayer has it but it has not landed yet. Refresh in a minute.');
+  }
   $('send').addEventListener('submit', run('Proving on this device…', async (f) => {
     const r = await w.send({ to: f.to.value.trim(), asset: ETH, units: parseUnits(f.amount.value) });
-    f.reset();
-    return `Sent. Relayer fee ${formatUnits(r.fee)} ETH. Transaction ${r.txHash}`;
+    return `Sent. Relayer fee ${formatUnits(r.fee)} ETH. Transaction ${await landed(r, f)}`;
   }));
   $('withdraw').addEventListener('submit', run('Proving on this device…', async (f) => {
     const r = await w.withdraw({ recipient: f.to.value.trim(), asset: ETH, units: parseUnits(f.amount.value) });
-    f.reset();
-    return `Withdrawn. Relayer fee ${formatUnits(r.fee)} ETH. Transaction ${r.txHash}`;
+    return `Withdrawn. Relayer fee ${formatUnits(r.fee)} ETH. Transaction ${await landed(r, f)}`;
   }));
   run('Reading pool v2…', async () => '')();
   return { refresh, wallet: () => w };

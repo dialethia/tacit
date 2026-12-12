@@ -139,6 +139,7 @@ import { sanitizeLedger, sanitizeBooks, readChain, readTips, buildEconomics } fr
 import { CONFIDENTIAL_DEPLOYMENTS as _CONFIDENTIAL_DEPLOYMENTS } from '../../dapp/confidential-deployments.js';
 import { decodeCrossoutMint, CONFIDENTIAL_POOL_DEPLOYMENTS as _CROSSOUT_POOL_DEPLOYMENTS } from '../../dapp/confidential-crossout-consumer.js';
 import { parseRelayRequest, verifyClaim as verifyRelayClaim, relayKey as crossoutRelayKey, relayInfoKey as crossoutRelayInfoKey, publicStatus as crossoutRelayStatus } from './crossout-relay.js';
+import * as poolV2Relay from './pool-v2-relay.js';
 import { classifyConfidentialTx, extractInputs, makeBurnDepositKit } from '../../dapp/burn-deposit-bitcoin.js';
 import { makeScanReflectionIndexer } from '../../dapp/confidential-reflection-scan-indexer.js';
 import { makeBurndepAdmission, HEADER_CHUNK as BURNDEP_HEADER_CHUNK } from './burndep-admission.js';
@@ -697,7 +698,7 @@ const reverseBytes = b => { const r = new Uint8Array(b); r.reverse(); return r; 
 // caller (curl, another server) could already do. This is what lets a third-party page with no fixed
 // origin (an IPFS/web3-gateway-hosted frontend, e.g.) use the relay directly from a browser instead of
 // needing its own backend proxy or a per-deploy entry in ALLOWED_ORIGINS.
-const OPEN_ORIGIN_PATHS = new Set(['/shop/listings', '/shop/sales', '/shop/market', '/shop/market/history', '/stats', '/flow', '/qday/top', '/qday/score', '/qday/alltime', '/pq/stats', '/relay/economics', '/bridge/recover', '/reflection/proof', '/confidential/submit', '/confidential/cancel', '/confidential/status', '/confidential/open', '/confidential/landed', '/confidential/quote', '/confidential/index', '/confidential/relay', '/reflection/dump', '/reflection/live', '/reflection/status', '/reflection/note-witness', '/reflection/wait', '/reflection/burndep', '/reflection/eth-state/covers', '/reflection/eth-state/proof', '/reflection/open', '/reflection/open/job', '/reflection/landed', '/reflection/burndep-list', '/crossout/minted', '/farm/program', '/farm/health', '/prover/upload', '/prover/download', '/prover/board', '/prover/board/credits', '/prover/community/claim', '/prover/community/result', '/prover/community/beat', '/prover/pool', '/prover/pool/request', '/prover/pool/lease', '/prover/pool/hold', '/prover/pool/submit', '/prover/pool/result', '/prover/pool/credits', '/prover/pool/recent', '/prover/blocks', '/prover/rollup', '/pool/snapshot', '/prover/salt', '/prover/salt/share', '/prover/salt/credits', '/prover/salt/bank', '/oracle/proof', '/gas/order', '/gas/orders', '/shop/order', '/shop/orders', '/shop/done', '/nft/holdings', '/nft/rarity', '/nodes/list', '/nodes/status', '/nodes/records', '/nodes/relay', '/nodes/ad', '/nodes/credits', '/gas/done', '/outpoints/classify', '/metrics', '/metrics/event']);
+const OPEN_ORIGIN_PATHS = new Set(['/shop/listings', '/shop/sales', '/shop/market', '/shop/market/history', '/stats', '/flow', '/qday/top', '/qday/score', '/qday/alltime', '/pq/stats', '/relay/economics', '/bridge/recover', '/reflection/proof', '/confidential/submit', '/confidential/cancel', '/confidential/status', '/confidential/open', '/confidential/landed', '/confidential/quote', '/confidential/index', '/confidential/relay', '/pool-v2/relay/info', '/pool-v2/relay/quote', '/pool-v2/relay/submit', '/pool-v2/relay/status', '/reflection/dump', '/reflection/live', '/reflection/status', '/reflection/note-witness', '/reflection/wait', '/reflection/burndep', '/reflection/eth-state/covers', '/reflection/eth-state/proof', '/reflection/open', '/reflection/open/job', '/reflection/landed', '/reflection/burndep-list', '/crossout/minted', '/farm/program', '/farm/health', '/prover/upload', '/prover/download', '/prover/board', '/prover/board/credits', '/prover/community/claim', '/prover/community/result', '/prover/community/beat', '/prover/pool', '/prover/pool/request', '/prover/pool/lease', '/prover/pool/hold', '/prover/pool/submit', '/prover/pool/result', '/prover/pool/credits', '/prover/pool/recent', '/prover/blocks', '/prover/rollup', '/pool/snapshot', '/prover/salt', '/prover/salt/share', '/prover/salt/credits', '/prover/salt/bank', '/oracle/proof', '/gas/order', '/gas/orders', '/shop/order', '/shop/orders', '/shop/done', '/nft/holdings', '/nft/rarity', '/nodes/list', '/nodes/status', '/nodes/records', '/nodes/relay', '/nodes/ad', '/nodes/credits', '/gas/done', '/outpoints/classify', '/metrics', '/metrics/event']);
 // Usage counts (worker/src/metrics.js): one instance per environment, writing to the same store as the rest.
 const _metricsOfEnv = new WeakMap();
 function metricsOf(env) { let m = _metricsOfEnv.get(env); if (!m) { m = makeMetrics({ kv: env.REGISTRY_KV }); _metricsOfEnv.set(env, m); } return m; }
@@ -18544,6 +18545,96 @@ async function handleCrossoutRelayGet(url, env, cors) {
   return rec ? jsonResponse(crossoutRelayStatus(rec), 200, { ...cors, 'Cache-Control': 'no-store' }) : jsonResponse({ error: 'not asked' }, 404, cors);
 }
 
+// ── Tacit's relayer for pool v2 (worker/src/pool-v2-relay.js): takes and keeps proven spends; fulfiller/pool-v2-relay.mjs sends them ──
+// On when POOL_V2_RELAY_ENABLED is "true" and the sender has written its terms within two minutes. A spend is simulated before it is kept, on
+// POOL_V2_RELAY_RPCS ({"<chainId>": "https://…,https://…"}).
+const poolV2RelayOn = (env) => String(env?.POOL_V2_RELAY_ENABLED ?? '') === 'true';
+const poolV2Chain = (v) => (/^\d{1,12}$/.test(String(v ?? '')) ? String(v) : null);
+function poolV2Rpcs(env, chainId) {
+  try { return String(JSON.parse(env.POOL_V2_RELAY_RPCS || '{}')[chainId] || '').split(',').map((u) => u.trim()).filter((u) => /^https?:\/\//.test(u)); } catch { return []; }
+}
+// One eth_call, with the revert's data kept (the reason a wallet is shown). Throws { revert } when the node says it reverts, else a plain error.
+async function poolV2Call(env, chainId, call) {
+  for (const rpc of poolV2Rpcs(env, chainId)) {
+    let j = null;
+    try {
+      const r = await fetch(rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [call, 'latest'] }), signal: AbortSignal.timeout(10e3) });
+      j = r.ok ? await r.json() : null;
+    } catch {}
+    if (j && 'result' in j) return j.result;
+    if (j?.error && /revert/i.test(String(j.error.message || ''))) throw Object.assign(new Error(String(j.error.message)), { revert: true, data: j.error.data });
+  }
+  throw new Error('no Ethereum node answered');
+}
+async function poolV2Info(env, chainId) {
+  return env.REGISTRY_KV && poolV2RelayOn(env) && chainId ? env.REGISTRY_KV.get(poolV2Relay.infoKey(chainId), 'json') : null;
+}
+const poolV2Err = (e, cors) => jsonResponse({ error: String(e?.message || e), ...(e?.needFee ? { needFee: e.needFee } : {}) }, e?.status || 500, { ...cors, 'Cache-Control': 'no-store' });
+async function poolV2Body(req, max = 2 * poolV2Relay.MAX_DATA + 4096) {
+  const t = await req.text();
+  if (t.length > max) throw new poolV2Relay.RelayError(413, 'too large');
+  try { return JSON.parse(t); } catch { throw new poolV2Relay.RelayError(400, 'the body is not JSON'); }
+}
+// GET /pool-v2/relay/info?chain=
+async function handlePoolV2RelayInfo(url, env, cors) {
+  const chainId = poolV2Chain(url.searchParams.get('chain'));
+  if (!chainId) return jsonResponse({ error: 'chain must be a chain id' }, 400, cors);
+  const info = poolV2Relay.publicInfo(await poolV2Info(env, chainId));
+  return jsonResponse({ chainId, enabled: poolV2RelayOn(env), ...(info || { ready: false }) }, 200, { ...cors, 'Cache-Control': 'no-store' });
+}
+// POST /pool-v2/relay/quote { chainId, to, asset }: from the sender's terms only (no chain read).
+async function handlePoolV2RelayQuote(req, env, cors) {
+  try {
+    if (!poolV2RelayOn(env)) throw new poolV2Relay.RelayError(410, 'the pool v2 relayer is off');
+    const b = await poolV2Body(req, 4096);
+    const info = await poolV2Info(env, poolV2Chain(b?.chainId));
+    if (!info || !poolV2Relay.publicInfo(info).ready) throw new poolV2Relay.RelayError(503, 'the pool v2 relayer is not ready on that chain');
+    if (!/^0x[0-9a-fA-F]{40}$/.test(String(b.to)) || !/^\d{1,77}$/.test(String(b.asset))) throw new poolV2Relay.RelayError(400, 'a quote is { chainId, to, asset }');
+    return jsonResponse(poolV2Relay.quoteOf(info, b), 200, { ...cors, 'Cache-Control': 'no-store' });
+  } catch (e) { return poolV2Err(e, cors); }
+}
+// POST /pool-v2/relay/submit { chainId, to, data }: checked, simulated from the relayer's address, then kept for the sender. The same data twice is one job.
+async function handlePoolV2RelaySubmit(req, env, cors) {
+  try {
+    if (!env.REGISTRY_KV) throw new poolV2Relay.RelayError(500, 'no kv');
+    if (!poolV2RelayOn(env)) throw new poolV2Relay.RelayError(410, 'the pool v2 relayer is off');
+    // a submission costs one eth_call: 10 for an asker, then one every 6 s, and 60 then one every 2 s for all askers together
+    { const m = await meterWork(req, env, cors, 'pool-v2-relay', 10, 6000) || await globalMeter(env, cors, 'pool-v2-relay-all', 60, 2000); if (m) return m; }
+    const b = await poolV2Body(req);
+    const chainId = poolV2Chain(b?.chainId);
+    const info = await poolV2Info(env, chainId);
+    if (!info || !poolV2Relay.publicInfo(info).ready) throw new poolV2Relay.RelayError(503, 'the pool v2 relayer is not ready on that chain');
+    const job = poolV2Relay.checkSubmit(info, b);
+    const kv = env.REGISTRY_KV, key = poolV2Relay.jobKey(chainId, job.id);
+    const had = await kv.get(key, 'json');
+    if (had && had.state !== 'refused') return jsonResponse(poolV2Relay.publicStatus(had), 200, { ...cors, 'Cache-Control': 'no-store' });
+    for (const nf of job.nfs) {
+      const holder = await kv.get(poolV2Relay.nfKey(chainId, nf));
+      if (holder && holder !== job.id) {
+        const other = await kv.get(poolV2Relay.jobKey(chainId, holder), 'json');
+        if (other && poolV2Relay.OPEN.has(other.state)) throw new poolV2Relay.RelayError(409, 'a spend of the same note is already being sent');
+      }
+    }
+    try { await poolV2Call(env, chainId, { from: info.address, to: job.to, data: job.data }); } catch (e) {
+      if (e.revert) throw new poolV2Relay.RelayError(400, `the spend would fail: ${poolV2Relay.revertReason(e)}`);
+      throw new poolV2Relay.RelayError(503, 'the chain cannot be read just now');
+    }
+    const rec = { id: job.id, chainId, kind: job.kind, to: job.to, data: job.data, nfs: job.nfs, fee: job.fee, asset: job.asset, state: 'queued', at: Date.now() };
+    const ttl = { expirationTtl: poolV2Relay.JOB_TTL_S };
+    await kv.put(key, JSON.stringify(rec), ttl);
+    for (const nf of job.nfs) await kv.put(poolV2Relay.nfKey(chainId, nf), job.id, ttl);
+    return jsonResponse(poolV2Relay.publicStatus(rec), 200, { ...cors, 'Cache-Control': 'no-store' });
+  } catch (e) { return poolV2Err(e, cors); }
+}
+// GET /pool-v2/relay/status?chain=&id=
+async function handlePoolV2RelayStatus(url, env, cors) {
+  if (!env.REGISTRY_KV) return jsonResponse({ error: 'no kv' }, 500, cors);
+  const chainId = poolV2Chain(url.searchParams.get('chain')), id = String(url.searchParams.get('id') || '').replace(/^0x/, '').toLowerCase();
+  if (!chainId || !/^[0-9a-f]{64}$/.test(id)) return jsonResponse({ error: 'status takes chain and a job id' }, 400, cors);
+  const rec = await env.REGISTRY_KV.get(poolV2Relay.jobKey(chainId, id), 'json');
+  return rec ? jsonResponse(poolV2Relay.publicStatus(rec), 200, { ...cors, 'Cache-Control': 'no-store' }) : jsonResponse({ error: 'no such job' }, 404, cors);
+}
+
 // GET /crossout/minted?network=&asset=0x..&claim=0x..&txid=<hex>
 // Mint status of one T_CROSSOUT_MINT outpoint (txid:0). `minted` is true only for the tx recorded for the
 // claim. `decided` is true once the block scan has passed the recorded mint (and this tx) by the credit depth,
@@ -30542,6 +30633,11 @@ async function _routeFetch(req, env, ctx) {
     if (url.pathname === '/pool/anonymity' && req.method === 'GET') return handlePoolAnonymity(env, cors);
     if (url.pathname === '/tacit-chain/anonymity' && req.method === 'GET') return handleChainAnonymity(env, cors);
     if (url.pathname === '/confidential/relay' && req.method === 'GET') return handleConfidentialRelay(env, cors);
+    // pool v2's relayer (worker/src/pool-v2-relay.js; the sender is fulfiller/pool-v2-relay.mjs)
+    if (url.pathname === '/pool-v2/relay/info' && req.method === 'GET') return handlePoolV2RelayInfo(url, env, cors);
+    if (url.pathname === '/pool-v2/relay/quote' && req.method === 'POST') return handlePoolV2RelayQuote(req, env, cors);
+    if (url.pathname === '/pool-v2/relay/submit' && req.method === 'POST') return handlePoolV2RelaySubmit(req, env, cors);
+    if (url.pathname === '/pool-v2/relay/status' && req.method === 'GET') return handlePoolV2RelayStatus(url, env, cors);
 
     if (url.pathname === '/pin' && req.method === 'POST')      return handlePin(req, env, cors);
     if (url.pathname === '/pin-json' && req.method === 'POST') return handlePinJson(req, env, cors);

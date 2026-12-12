@@ -6,7 +6,7 @@ import { secp, sha256, bytesToHex, keccak_256 } from '../dapp/vendor/tacit-deps.
 import { ml_kem768 } from '../dapp/vendor/tacit-pq.min.js';
 import { seal, open, prf, prf64, scalar, rhoOf, MEMO_LEN } from '../dapp/pool-v2/memo.js';
 import { poolKeys, seedFromRoot, decodeAddress, matchesShort, ADDRESS_LEN } from '../dapp/pool-v2/keys.js';
-import { Scanner, GAP } from '../dapp/pool-v2/scan.js';
+import { Scanner, GAP, WIDE_GAP, LOG_STEP, readLogs } from '../dapp/pool-v2/scan.js';
 import { pickInputs } from '../dapp/pool-v2/spend.js';
 import { escrowLockExit, claimAllowed, pointAddress, MIN_CLAIM_SECS, CLAIM_SLACK_SECS } from '../dapp/pool-v2/exits.js';
 import { encodeTx, exitData, TOPIC, decodeLog } from '../dapp/pool-v2/abi.js';
@@ -113,6 +113,35 @@ t('scan: deposits by number, outputs by memo, spends by nullifier, window grows'
   assert.throws(() => sc.apply({ kind: 'Shielded', asset: 1n, leaf: 1n, index: 0n, units: 1n, inner: 1n, memo: empty }), /expected/);
   assert.equal(sc.tree.next, index + 2n);
 });
+
+t('scan: a deposit past the gap is found only by the wider look', () => {
+  const events = [{ inner: A.depositInner(2), units: 5n }, { inner: A.depositInner(2 + GAP + 1), units: 8n }]; // numbers 3 .. 22 left unused
+  const run = (gap) => {
+    const sc = new Scanner(A, { gap });
+    events.forEach((e, i) => sc.apply({ kind: 'Shielded', asset: 1n, leaf: leafOf(1n, e.units, e.inner), index: BigInt(2 * i), units: e.units, inner: e.inner, memo: empty }));
+    return sc;
+  };
+  assert.equal(run().balance(1n), 5n, 'the usual window stops 20 past number 2');
+  assert.equal(run(WIDE_GAP).balance(1n), 13n, 'the wider look finds number 23');
+  assert.equal(run(WIDE_GAP).nextDeposit, 2 + GAP + 2);
+  assert.equal(new Scanner(A, { gap: 3 }).gap, GAP, 'never narrower than the usual window');
+});
+// a route that will not read 50,000 blocks at once: the scan goes on 5,000 at a time
+{
+  const asked = [];
+  const rpc = async (m, [f]) => {
+    const span = BigInt(f.toBlock) - BigInt(f.fromBlock) + 1n;
+    asked.push(span);
+    if (span > LOG_STEP) throw new Error('eth_getLogs covers at most 5000 blocks');
+    return [];
+  };
+  await readLogs(rpc, '0x' + '11'.repeat(20), 1n, 12_000n, 50_000n);
+  assert.deepEqual(asked, [12_000n, 5_000n, 5_000n, 2_000n]);
+  asked.length = 0;
+  await readLogs(async (m, [f]) => { asked.push(BigInt(f.toBlock) - BigInt(f.fromBlock) + 1n); return []; }, '0x' + '11'.repeat(20), 1n, 120_000n, 50_000n);
+  assert.deepEqual(asked, [50_000n, 50_000n, 20_000n], 'a route that takes the wide step');
+  n++;
+}
 
 t('inputs: one note if it covers, else the tightest pair', () => {
   const ns = [5n, 9n, 20n, 3n].map((v, i) => ({ v, nf: BigInt(i) }));

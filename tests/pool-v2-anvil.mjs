@@ -1,20 +1,21 @@
 // A pool v2 on a fresh anvil --hardfork prague, for the wallet tests: the hasher, the DEV verifier, a pool with ETH (asset 1, flat cap
-// 10 ETH) and SwapEscrow, deployed from forge's artifacts (contracts/poolv2/out) by anvil's account 0. Also a relayer stand-in that speaks
-// dapp/pool-v2/relay.js's API and sends from anvil's account 3.
+// 10 ETH) and SwapEscrow, deployed from forge's artifacts (contracts/poolv2/out) by anvil's account 0. And the relayer as it runs in production:
+// the API (worker/src/index.js on the Node harness, server/harness.mjs, with an in-memory store) takes spends at /pool-v2/relay/*, and the
+// sender (fulfiller/pool-v2-relay.mjs, the hosted watchtower's loop) sends them from its own key, the two sharing REGISTRY_KV.
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { makeRpc } from '../dapp/pool-v2/scan.js';
-import { word, SEL } from '../dapp/pool-v2/abi.js';
+import { word } from '../dapp/pool-v2/abi.js';
+import { secp, keccak_256, bytesToHex } from '../dapp/vendor/tacit-deps.min.js';
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = join(ROOT, 'contracts/poolv2/out');
 const BUILD = join(ROOT, 'dapp/circuits/pool-v2/build');
 export const WASM = join(BUILD, 'transact_js/transact.wasm'), ZKEY = join(BUILD, 'transact_dev.zkey');
 export const UNIT = 10n ** 10n;
-export const FEE = 1000n;
 
 /** Missing build outputs, if any (see tests/pool-v2-wallet-e2e.mjs for the steps). */
 export const missing = () => [WASM, ZKEY, join(OUT, 'ShieldedPoolV2.sol/ShieldedPoolV2.json')].filter((f) => !existsSync(f));
@@ -50,25 +51,45 @@ export async function startPool({ port = 18547 } = {}) {
   const deployBlock = BigInt(await rpc('eth_blockNumber'));
   const balanceOf = async (a) => BigInt(await rpc('eth_getBalance', [a, 'latest']));
 
-  // the relayer stand-in: POST /pool-v2/relay/quote and /submit as JSON, the same answers a real relayer gives
-  const relayer = accounts[3];
-  const sent = new Map();
-  async function relayHandle(path, body) {
-    if (path === '/pool-v2/relay/quote') return [200, { relayer, fee: String(FEE), until: Date.now() + 60_000 }];
-    if (path === '/pool-v2/relay/submit') {
-      if (![pool, escrow].includes(String(body?.to).toLowerCase())) return [400, { error: 'not a pool v2 contract this relayer sends to' }];
-      if (![SEL.transact, SEL.lock].includes(String(body.data).slice(2, 10))) return [400, { error: 'not a spend' }];
-      try {
-        const r = await send(relayer, body.to, body.data);
-        sent.set(r.transactionHash, r);
-        return [200, { id: r.transactionHash, txHash: r.transactionHash, gasUsed: String(BigInt(r.gasUsed)) }];
-      } catch (e) { return [400, { error: e.message }]; }
-    }
-    return [404, { error: 'unknown path' }];
-  }
-  const relayFetch = async (u, init = {}) => {
-    const [status, j] = await relayHandle(new URL(u).pathname, init.body ? JSON.parse(init.body) : null);
-    return new Response(JSON.stringify(j), { status, headers: { 'content-type': 'application/json' } });
+  return { url, rpc, send, accounts, chainId, pool, escrow, deployBlock, balanceOf, stop };
+}
+
+/**
+ * The relayer for pool `P` (startPool's result): the real API on a local port and the real sender, ticking every `tickMs` like the
+ * watchtower. The sender's key is new and funded with 10 ETH from anvil's account 0. `pause()` stops the loop (waiting out a tick in
+ * flight), `tick()` runs one round by hand.
+ */
+export async function startRelay(P, { tickMs = 300 } = {}) {
+  const { createMemDriver } = await import('../server/driver-mem.mjs');
+  const { createCacheStorage } = await import('../server/cache-mem.mjs');
+  globalThis.caches ??= createCacheStorage({ maxBytes: 8 * 1024 * 1024 });
+  const { buildEnv, createCtxFactory, createTacitServer } = await import('../server/harness.mjs');
+  const workerModule = (await import('../worker/src/index.js')).default;
+  const { makePoolV2Relay, makeEthRpc } = await import('../fulfiller/pool-v2-relay.mjs');
+  const driver = createMemDriver();
+  const chainId = String(P.chainId);
+  const env = buildEnv(driver, { extra: { POOL_V2_RELAY_ENABLED: 'true', POOL_V2_RELAY_RPCS: JSON.stringify({ [chainId]: P.url }) } });
+  const server = createTacitServer({ workerModule, env, driver, ctxFactory: createCtxFactory() });
+  // the tests prove on this same thread, which stalls the server's timers for the length of a proof: an idle-connection timeout that fires
+  // as the thread wakes would reset the request sent on that connection, so idle connections are kept here (the API runs alone in production)
+  server.keepAliveTimeout = 0;
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const api = `http://127.0.0.1:${server.address().port}`;
+  const priv = bytesToHex(secp.utils.randomPrivateKey());
+  const sender = makePoolV2Relay({
+    kv: env.REGISTRY_KV, chainId, contracts: { pool: P.pool, escrow: P.escrow }, assets: { 1: { weiPerUnit: String(UNIT) } },
+    priv, rpc: makeEthRpc([P.url]), secp, keccak256: keccak_256, log: (m) => console.log(`  ${m}`),
+  });
+  await P.send(P.accounts[0], sender.address, '0x', 10n ** 19n);
+  let paused = false, running = null;
+  const tick = () => (running ||= sender.tick().finally(() => { running = null; }));
+  const timer = setInterval(() => { if (!paused) tick().catch((e) => console.log(`  relay tick: ${e.message}`)); }, tickMs);
+  await tick();
+  return {
+    api, env, kv: env.REGISTRY_KV, sender, relayer: sender.address,
+    tick,
+    async pause() { paused = true; await running?.catch(() => {}); },
+    resume() { paused = false; },
+    stop() { clearInterval(timer); server.close(); },
   };
-  return { url, rpc, send, accounts, chainId, pool, escrow, deployBlock, balanceOf, relayer, sent, relayHandle, relayFetch, stop };
 }

@@ -13,8 +13,14 @@ import { Tree, innerOf, leafOf, nullifierOf } from './model.js';
 import { open, rhoOf } from './memo.js';
 import { TOPIC, decodeLog } from './abi.js';
 
-export const GAP = 20; // unused deposit numbers tried past the highest one found
-export const LOG_STEP = 5_000n; // blocks per eth_getLogs
+// Deposit numbers tried past the highest one found. A wallet hands out a number for each shield and each side of an escrow it may be paid on, and
+// only some are used (a shield abandoned before it was sent, the side of an escrow that did not pay out); a deposit more than GAP numbers past
+// the highest used one is not found by a scan from keys alone. The browser that handed the numbers out keeps the next one and never needs the
+// scan for it; a new device does. `rescan({ gap: WIDE_GAP })` ("Look further for deposits" on the card) tries WIDE_GAP past instead: a wallet
+// that left more than WIDE_GAP numbers unused in a row asks for more (the cost is one hash pair per number tried, and a scan from the first block).
+export const GAP = 20;
+export const WIDE_GAP = 500;
+export const LOG_STEP = 5_000n; // blocks per eth_getLogs (the keeper's route carries 5,000; a pool v2 scan through it may ask for more: logStep)
 
 /** A JSON-RPC caller over a fetch (the page passes a fetch on the private route; tests a plain one). */
 export function makeRpc(url, fetchImpl) {
@@ -27,30 +33,44 @@ export function makeRpc(url, fetchImpl) {
   };
 }
 
-/** The pool's Shielded and Transacted logs in [from, to], in chain order. */
+/**
+ * The pool's Shielded and Transacted logs in [from, to], in chain order, `step` blocks a read. A step wider than LOG_STEP that a route or node
+ * will not take falls back to LOG_STEP for the rest of the scan.
+ */
 export async function readLogs(rpc, pool, from, to, step = LOG_STEP) {
   const out = [];
-  for (let a = BigInt(from); a <= BigInt(to); a += step) {
+  step = BigInt(step);
+  for (let a = BigInt(from); a <= BigInt(to);) {
     const b = a + step - 1n < BigInt(to) ? a + step - 1n : BigInt(to);
-    const logs = await rpc('eth_getLogs', [{ address: pool, fromBlock: '0x' + a.toString(16), toBlock: '0x' + b.toString(16), topics: [[TOPIC.Shielded, TOPIC.Transacted]] }]);
+    let logs;
+    try {
+      logs = await rpc('eth_getLogs', [{ address: pool, fromBlock: '0x' + a.toString(16), toBlock: '0x' + b.toString(16), topics: [[TOPIC.Shielded, TOPIC.Transacted]] }]);
+    } catch (e) {
+      if (step <= LOG_STEP) throw e;
+      step = LOG_STEP;
+      continue;
+    }
     for (const l of logs) { const e = decodeLog(l); if (e) out.push(e); }
+    a = b + 1n;
   }
   return out.sort((x, y) => (x.block === y.block ? Number(x.logIndex - y.logIndex) : x.block < y.block ? -1 : 1));
 }
 
 /** A wallet's view of one pool: the whole tree, its own notes, the next deposit number. */
 export class Scanner {
-  constructor(keys, { fromBlock = 0n } = {}) {
+  constructor(keys, { fromBlock = 0n, gap = GAP, logStep = LOG_STEP } = {}) {
     this.keys = keys;
+    this.gap = Math.max(GAP, Number(gap) || GAP);
+    this.logStep = BigInt(logStep);
     this.tree = new Tree();
     this.notes = []; // { asset, v, rho, index, leaf, nf, spent, how: 'deposit' | 'memo', deposit? }
     this.byNf = new Map();
     this.nextDeposit = 0; // highest deposit number found, plus one
-    this.window = new Map(); // inner -> deposit number, for 0 .. nextDeposit + GAP - 1
+    this.window = new Map(); // inner -> deposit number, for 0 .. nextDeposit + gap - 1
     this.block = BigInt(fromBlock) - 1n; // last block applied
     this.widen();
   }
-  widen() { for (let k = this.window.size; k < this.nextDeposit + GAP; k++) this.window.set(this.keys.depositInner(k), k); }
+  widen() { for (let k = this.window.size; k < this.nextDeposit + this.gap; k++) this.window.set(this.keys.depositInner(k), k); }
 
   add(note) {
     note.nf = nullifierOf(this.keys.nk, note.leaf, note.index);
@@ -95,7 +115,7 @@ export class Scanner {
   async sync(rpc, pool, to = null) {
     const head = to ?? BigInt(await rpc('eth_blockNumber'));
     if (head <= this.block) return this;
-    for (const e of await readLogs(rpc, pool, this.block + 1n, head)) this.apply(e);
+    for (const e of await readLogs(rpc, pool, this.block + 1n, head, this.logStep)) this.apply(e);
     this.block = head;
     return this;
   }

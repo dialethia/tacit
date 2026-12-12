@@ -15,9 +15,10 @@ import { Scanner } from './scan.js';
 import { buildSpend } from './spend.js';
 import { txCall, shieldCall } from './abi.js';
 
-export function createPoolV2Wallet({ root, chainId, pool, deployBlock = 0n, rpc, relay, prove, store = null }) {
+export function createPoolV2Wallet({ root, chainId, pool, deployBlock = 0n, rpc, relay, prove, store = null, logStep = undefined }) {
   const keys = poolKeys(root);
-  let scanner = new Scanner(keys, { fromBlock: BigInt(deployBlock) });
+  const fresh = (gap) => new Scanner(keys, { fromBlock: BigInt(deployBlock), gap, logStep });
+  let scanner = fresh();
   const pending = new Set(); // nullifiers of notes in a spend that was sent and is not yet seen on chain
   const key = `pool-v2:${chainId}:${String(pool).toLowerCase()}:${keys.short}:deposit`;
   const stored = () => Number(store?.get(key) ?? 0) || 0;
@@ -31,7 +32,14 @@ export function createPoolV2Wallet({ root, chainId, pool, deployBlock = 0n, rpc,
     for (const n of inputs) pending.add(n.nf);
     try {
       const sent = await relay.submit({ to, data: txCall(fn, tx) });
-      return { ...sent, fee: BigInt(q.fee), tx };
+      // the relayer keeps it and sends it on its next round: `settled()` follows it until it is mined, fails or is refused (the last two
+      // free its notes; a refusal means prove again with a new quote)
+      const settled = async (opts) => {
+        const st = await relay.wait(sent.id, opts);
+        if (st.state === 'failed' || st.state === 'refused') for (const n of inputs) pending.delete(n.nf);
+        return st;
+      };
+      return { ...sent, fee: BigInt(q.fee), tx, settled };
     } catch (e) {
       // a submission that surely failed frees its notes; one whose fate is unknown keeps them held until a scan shows them
       if (e?.rejected) for (const n of inputs) pending.delete(n.nf);
@@ -48,8 +56,11 @@ export function createPoolV2Wallet({ root, chainId, pool, deployBlock = 0n, rpc,
       for (const nf of pending) if (scanner.byNf.get(nf)?.spent) pending.delete(nf);
       return this;
     },
-    /** Starts over from the pool's deploy block: what a recovery from keys alone does. */
-    async rescan() { scanner = new Scanner(keys, { fromBlock: BigInt(deployBlock) }); pending.clear(); return this.sync(); },
+    /**
+     * Starts over from the pool's deploy block: what a recovery from keys alone does. `gap` tries that many deposit numbers past the highest
+     * one found (scan.js GAP; WIDE_GAP for "Look further for deposits"); a wider scan stays wide until the next rescan.
+     */
+    async rescan({ gap } = {}) { scanner = fresh(gap); pending.clear(); return this.sync(); },
     balance: (asset) => scanner.unspent(asset).filter((n) => !pending.has(n.nf)).reduce((a, n) => a + n.v, 0n),
     notes: (asset) => scanner.unspent(asset).map(({ asset: a, v, index, how, nf }) => ({ asset: a, v, index, how, pending: pending.has(nf) })),
     /** The deposit number the next shield takes: past every one a scan found and every one this browser handed out. */

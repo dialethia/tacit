@@ -49,6 +49,37 @@ export const txCall = (fn, t) => '0x' + SEL[fn] + word(32) + encodeTx(t);
 export const shieldCall = (asset, units, inner, memo = new Uint8Array()) =>
   '0x' + SEL.shield + word(asset) + word(units) + word(inner) + word(128) + tail(memo);
 
+/**
+ * The function and Transaction of a call that takes one (`txCall`'s output): { fn, tx }, fn the SEL name, or null for any other call or a
+ * malformed one (a relayer reads what it is asked to send with this; it accepts only the canonical layout `txCall` writes).
+ */
+export function decodeTxCall(data) {
+  const h = strip(data);
+  if (!/^[0-9a-f]*$/.test(h) || h.length % 64 !== 8 || h.length < 8 + 64 * 16) return null;
+  const fn = ['transact', 'run', 'lock', 'redeem'].find((k) => SEL[k] === h.slice(0, 8));
+  if (!fn || BigInt('0x' + h.slice(8, 72)) !== 32n) return null;
+  const b = h.slice(72), w = (i) => BigInt('0x' + b.slice(64 * i, 64 * i + 64));
+  const a = (i) => { const v = w(i); if (v >> 160n) throw new Error('abi: not an address'); return '0x' + v.toString(16).padStart(40, '0'); };
+  const u64 = (i) => { const v = w(i); if (v >> 64n) throw new Error('abi: not a uint64'); return v; };
+  const bytes = (i, prev) => {
+    const o = w(i);
+    if (o !== prev || o % 32n) throw new Error('abi: not the canonical layout');
+    const n = BigInt('0x' + b.slice(Number(o) * 2, Number(o) * 2 + 64));
+    if (n > 65_536n) throw new Error('abi: bytes too long');
+    const end = Number(o) * 2 + 64 + Number(n) * 2;
+    if (end > b.length) throw new Error('abi: bytes run past the end');
+    return { v: hexToBytes(b.slice(Number(o) * 2 + 64, end)), next: o + 32n + ((n + 31n) / 32n) * 32n };
+  };
+  try {
+    const p = bytes(0, 480n), m0 = bytes(12, p.next), m1 = bytes(13, m0.next), x = bytes(14, m1.next);
+    if (BigInt(b.length / 2) !== x.next) return null;
+    return {
+      fn,
+      tx: { proof: p.v, root: w(1), asset: w(2), nf: [w(3), w(4)], out: [w(5), w(6)], recipient: a(7), exit: u64(8), relayer: a(9), fee: u64(10), caller: a(11), memo0: m0.v, memo1: m1.v, exitData: x.v },
+    };
+  } catch { return null; }
+}
+
 // ── exitData kinds ──
 export const exitData = Object.freeze({
   none: () => new Uint8Array(),
