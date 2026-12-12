@@ -6,7 +6,13 @@
 //
 // A spend that would revert now, or whose fee no longer covers its gas, is refused (the wallet proves again with a new quote); its
 // nullifiers are freed. A spend whose note another open job spends waits for that one.
+//
+// Fees in txBTC: a fee is paid in the spent asset, and the wallet binds the quoted fee into its proof, so no price is needed on chain. The
+// sender prices a sat in wei from an off-chain BTC/ETH feed (`rates`: the fast-bridge provider's feed, dapp/fastbridge-rate.js, built by
+// btcRateFeed with fastbridge-lp's defaults). While the sources disagree, too few answer, or the last good read is stale, the asset is
+// left out of the terms: the API quotes no fee in it, and a queued spend in it is refused (the wallet quotes again later).
 import { makeEvmTx } from '../dapp/evm-tx.js';
+import { makeRateFeed, chainlinkEthBtc, coinbaseEthBtc, krakenEthBtc } from '../dapp/fastbridge-rate.js';
 import { hmac, sha256 } from '../dapp/vendor/tacit-deps.min.js';
 import {
   jobKey, jobPrefix, infoKey, nfKey, nonceKey, OPEN, JOB_TTL_S, DEFAULT_GAS, checkSubmit, revertReason, RelayError,
@@ -15,9 +21,26 @@ import {
 const GAS_HEADROOM_BPS = 12_000n; // gas limit = estimate x 1.2
 const STUCK_MS = 3 * 60e3;        // a sent spend not mined after this is broadcast again (the same bytes)
 const SEND_TRIES = 5;             // a spend the node keeps refusing to take is given up
+export const ETH_UNIT_WEI = 10n ** 10n; // one pool ETH unit (1e-8 ETH)
+
+/** Wei per unit of an asset whose feed gives { num, den } pool ETH units per unit (a sat: dapp/fastbridge-rate.js rate()), rounded down. */
+export const weiPerUnitOf = ({ num, den }) => (BigInt(num) * ETH_UNIT_WEI) / BigInt(den);
+
+/**
+ * The BTC/ETH feed the fast-bridge provider prices from (fastbridge-lp/lib/pair.mjs pairFeed, same sources and defaults): Chainlink's
+ * ETH / BTC aggregator through `call(to, data)` (an Ethereum MAINNET node: the aggregator lives there) and the Coinbase and Kraken tickers.
+ * config: { sources (default all three), minSources (2), maxSpreadBps (100), maxAgeSecs (180) }.
+ */
+export function btcRateFeed({ config = {}, call, fetchImpl = (...a) => fetch(...a), now, log = () => {} }) {
+  const names = config.sources || ['chainlink', 'coinbase', 'kraken'];
+  const make = { chainlink: () => chainlinkEthBtc({ call, ...(now ? { now } : {}) }), coinbase: () => coinbaseEthBtc({ fetchImpl }), kraken: () => krakenEthBtc({ fetchImpl }) };
+  const bad = names.filter((n) => !make[n]);
+  if (bad.length) throw new Error(`pool-v2-relay: rate sources ${bad.join(', ')} unknown (chainlink, coinbase, kraken)`);
+  return makeRateFeed({ sources: names.map((n) => make[n]()), ...(now ? { now } : {}), minSources: config.minSources ?? 2, maxSpreadBps: config.maxSpreadBps ?? 100, maxAgeSecs: config.maxAgeSecs ?? 180, log });
+}
 
 export function makePoolV2Relay({
-  kv, chainId, contracts, assets, priv, rpc, secp, keccak256,
+  kv, chainId, contracts, assets, rates = {}, rateRefreshMs = 30e3, priv, rpc, secp, keccak256,
   gas = DEFAULT_GAS, quoteMarginBps = 12_500, acceptMarginBps = 10_000, quoteTtlMs = 10 * 60e3, tipWei = 1_000_000_000n, maxPerTick = 4,
   log = () => {}, now = () => Date.now(),
 }) {
@@ -33,13 +56,32 @@ export function makePoolV2Relay({
   const big = (h) => BigInt(h);
 
   let info = null;
+  const unpriced = new Set(), askedAt = new Map();
+  // the fixed assets, and each priced one while its feed has an agreed, fresh rate
+  async function pricedAssets() {
+    const out = { ...assets };
+    for (const [id, feed] of Object.entries(rates)) {
+      delete out[id];
+      // the sources are asked at most every rateRefreshMs (the tick is faster); a good read stands for the feed's maxAgeSecs
+      if (!(now() - (askedAt.get(id) ?? -Infinity) < rateRefreshMs)) { askedAt.set(id, now()); try { await feed.refresh(); } catch { /* kept: the last good read */ } }
+      const r = feed.rate();
+      if (r) {
+        out[id] = { weiPerUnit: String(weiPerUnitOf(r)), rateAt: feed.current()?.at ?? null };
+        if (unpriced.delete(id)) log(`pool-v2 relay: asset ${id} priced again`);
+      } else if (!unpriced.has(id)) {
+        unpriced.add(id);
+        log(`pool-v2 relay: no agreed, fresh BTC/ETH rate: no fee taken in asset ${id} until there is`);
+      }
+    }
+    return out;
+  }
   async function terms() {
     const [block, tip] = await Promise.all([rpc('eth_getBlockByNumber', ['latest', false]), rpc('eth_maxPriorityFeePerGas', []).catch(() => null)]);
     const baseFee = big(block.baseFeePerGas ?? '0x0');
     const prio = tip ? big(tip) : tipWei;
     const balance = big(await rpc('eth_getBalance', [address, 'latest']));
     info = {
-      chainId: String(chainId), address, contracts, assets, gas, quoteMarginBps, acceptMarginBps, quoteTtlMs,
+      chainId: String(chainId), address, contracts, assets: await pricedAssets(), gas, quoteMarginBps, acceptMarginBps, quoteTtlMs,
       // what a quote prices gas at: the base fee doubled (room for six full blocks of rise) plus the tip
       gasPriceWei: String(2n * baseFee + prio), baseFee: String(baseFee), tip: String(prio), balanceWei: String(balance),
       ready: balance > 0n, at: now(),
