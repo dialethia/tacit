@@ -205,3 +205,86 @@ contract MockPraxisPool {
         locks.burn(k, redeemKey);
     }
 }
+
+/// TacitBlocksV2.deposit's checks and accounting (origin/starfish-spec contracts/starfish/src/TacitBlocksV2.sol:687-713),
+/// with the share pools left at genesis (pool = shares = 0, so a deposit is stale when amount < shareCount) and caps,
+/// freeze and retirement settable.
+contract MockTacitBlocksV2 {
+    uint256 public constant UNIT = 1e10;
+    uint256 internal constant BODY_TOP_BITS = 0xc0000000c0000000c0000000c0000000c0000000c0000000c0000000c0000000;
+    bytes32 public constant ETH_ASSET = bytes32(uint256(1));
+    address public immutable TAC;
+    address public immutable DAI;
+    address public immutable WSTETH;
+    bool public frozen;
+    address public successor;
+    mapping(bytes32 => uint256) public capOf; // units
+    mapping(bytes32 => uint256) public inChain;
+    mapping(bytes32 => uint256) public pendingIn;
+    mapping(bytes32 => address) public pendingRefund;
+
+    event Deposited(bytes32 indexed asset, uint256 shares, uint256 amount, bytes32 body, address refund, address indexed from);
+
+    constructor(address tac, address dai, address wsteth) {
+        TAC = tac;
+        DAI = dai;
+        WSTETH = wsteth;
+        for (uint256 a = 1; a <= 4; ++a) {
+            capOf[bytes32(a)] = type(uint64).max;
+        }
+    }
+
+    function setCap(bytes32 asset, uint256 units) external {
+        capOf[asset] = units;
+    }
+
+    function setFrozen(bool f) external {
+        frozen = f;
+    }
+
+    function setSuccessor(address s) external {
+        successor = s;
+    }
+
+    function tokenOf(bytes32 asset) public view returns (address) {
+        if (asset == ETH_ASSET) return address(0);
+        if (asset == bytes32(uint256(2))) return TAC;
+        if (asset == bytes32(uint256(3))) return DAI;
+        if (asset == bytes32(uint256(4))) return WSTETH;
+        revert("BadAsset");
+    }
+
+    function depositKey(bytes32 asset, uint256 shareCount, uint256 amount, bytes32 body, address refund)
+        public
+        pure
+        returns (bytes32)
+    {
+        require(asset != 0 && uint256(asset) <= 4, "BadAsset");
+        require(amount != 0 && amount <= type(uint64).max && shareCount != 0 && shareCount <= type(uint64).max, "BadValue");
+        require(uint256(body) & BODY_TOP_BITS == 0, "BadBody");
+        return keccak256(abi.encode(asset, shareCount, body, amount, refund));
+    }
+
+    function deposit(bytes32 asset, uint256 shareCount, uint256 amount, bytes32 body, address refund) external payable {
+        require(!frozen, "Frozen");
+        require(successor == address(0), "Retired");
+        require(refund != address(0) && refund != address(this) && refund != TAC && refund != DAI && refund != WSTETH, "BadAddress");
+        bytes32 key = depositKey(asset, shareCount, amount, body, refund);
+        require(pendingRefund[key] == address(0), "DepositPending");
+        require(amount >= shareCount, "BadValue"); // stale at the genesis rate
+        require(inChain[asset] + amount <= capOf[asset], "OverCap");
+        uint256 base = amount * UNIT;
+        address token = tokenOf(asset);
+        if (token == address(0)) {
+            require(msg.value == base, "BadValue");
+        } else {
+            require(msg.value == 0, "BadValue");
+            uint256 before = ERC20(token).balanceOf(address(this));
+            ERC20(token).transferFrom(msg.sender, address(this), base);
+            require(ERC20(token).balanceOf(address(this)) - before == base, "BadValue");
+        }
+        pendingIn[asset] += amount;
+        pendingRefund[key] = refund;
+        emit Deposited(asset, shareCount, amount, body, refund, msg.sender);
+    }
+}
