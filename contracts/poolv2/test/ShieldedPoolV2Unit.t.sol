@@ -385,27 +385,33 @@ contract ShieldedPoolV2UnitTest is Test {
     // ─────────── tree ───────────
 
     function test_treeMatchesAFullRecompute() public {
-        // 9 inserts (18 leaves) through the frontier = the same leaves hashed from scratch.
-        uint256[] memory leaves = new uint256[](18);
-        for (uint256 i; i < 9; ++i) {
-            vm.prank(alice);
+        // Up to 33 inserts (66 leaves) through the sparse frontier = the same leaves hashed from scratch, checked after
+        // inserts that cross subtree boundaries at several levels.
+        uint256[] memory leaves = new uint256[](66);
+        vm.deal(address(this), 1 ether);
+        for (uint256 i; i < 33; ++i) {
             pool.shield{value: UNIT}(ETH, 1, i + 100, "");
             leaves[2 * i] = hasher.h3(3, ETH, 1, i + 100);
+            uint256 n = 2 * (i + 1);
+            if (n <= 10 || n == 16 || n == 18 || n == 32 || n == 34 || n == 64 || n == 66) {
+                assertEq(pool.root(), _recompute(leaves, n), string.concat("root after ", vm.toString(n), " leaves"));
+            }
         }
-        uint256 n = 18;
+    }
+
+    function _recompute(uint256[] memory leaves, uint256 n) internal view returns (uint256) {
         uint256[] memory level = leaves;
         for (uint256 lvl; lvl < 32; ++lvl) {
             uint256 m = (n + 1) / 2;
             uint256[] memory up = new uint256[](m);
             for (uint256 i; i < m; ++i) {
-                uint256 l = level[2 * i];
                 uint256 r = 2 * i + 1 < n ? level[2 * i + 1] : hasher.zero(lvl);
-                up[i] = hasher.h2(0, l, r);
+                up[i] = hasher.h2(0, level[2 * i], r);
             }
             level = up;
             n = m;
         }
-        assertEq(pool.root(), level[0]);
+        return level[0];
     }
 
     function test_hasherRefusesNonField() public {

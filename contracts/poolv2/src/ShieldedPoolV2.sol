@@ -93,7 +93,7 @@ contract ShieldedPoolV2 {
     mapping(uint256 => bool) public knownRoot;
     uint256 public root;
     uint256 public nextIndex;
-    /// _frontier[l] = the newest left node at level l (1..31).
+    /// _frontier[l] = the newest full left subtree's root at level l (1..31).
     uint256[DEPTH] internal _frontier;
 
     bool transient _locked;
@@ -317,10 +317,14 @@ contract ShieldedPoolV2 {
             if ((index >> l) & 1 == 1) f[l - 1] = _frontier[l];
         }
         (uint256 newRoot, uint256[31] memory nodes) = hasher.insertPair(left, right, index, f);
+        // A left node is read back only once its subtree is full (when the path next turns right at that level), so
+        // it is stored only by the insert that fills it: about one slot per insert instead of one per left turn.
+        uint256 next = index + 2;
         for (uint256 l = 1; l < DEPTH; ++l) {
+            if (next & ((1 << l) - 1) != 0) break; // the level-l subtree is not full yet, nor any above it
             if ((index >> l) & 1 == 0) _frontier[l] = nodes[l - 1];
         }
-        nextIndex = index + 2;
+        nextIndex = next;
         root = newRoot;
         knownRoot[newRoot] = true;
     }
