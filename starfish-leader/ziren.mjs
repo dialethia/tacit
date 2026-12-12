@@ -76,6 +76,21 @@ async function lateReceipt(rpc, hashes, secs) {
   return null;
 }
 
+/// Waits until the node reads a block at or past `block` (a mined call's receipt block), at most `ms`: a public node answering from a block behind
+/// would refuse the next call of the settlement (or its gas estimate) for a state it has not reached yet. A node that cannot say, or a receipt that
+/// names no block, ends the wait at once, and a node that does not catch up in time is no failure: the call is run all the same.
+async function nodeReaches(rpc, block, ms, pollMs) {
+  if (block == null) return;
+  let want;
+  try { want = BigInt(block); } catch { return; }
+  for (const end = Date.now() + ms; ; ) {
+    let have;
+    try { have = BigInt(await rpc.call('eth_blockNumber', [])); } catch { return; }
+    if (have >= want || Date.now() >= end) return;
+    await new Promise((res) => setTimeout(res, pollMs));
+  }
+}
+
 /// Sends `calls` to `verifier` in order: each run first for what it returns, then sent with `send(to, data, { gas })` (one transaction from the
 /// leader's key with its next nonce, its receipt once mined), mined before the next is run.
 ///
@@ -85,9 +100,13 @@ async function lateReceipt(rpc, hashes, secs) {
 /// returned: the call after one a copy used up, or the same call when its transaction failed on its own. A call is sent at most `tries` times in
 /// one attempt. `progress` ({ outs, mined }) is the caller's to keep across attempts: `outs[i]` is what call i returned when run (what call i + 1
 /// is given), `mined` how many calls from the first are used up. An attempt given the same `progress` starts from the furthest call that still
-/// runs, so a call once mined is not sent again. `pending` keeps an unresolved call index and its transaction hashes across attempts.
-/// The caller must retain this progress. The caller may persist it through onProgress.
-export async function settle({ rpc, send, from, verifier, calls, log = () => {}, verified = null, progress = { outs: [], mined: 0 }, onProgress = () => {}, tries = 3, lateSecs = 600 }) {
+/// runs, so a call once mined is not sent again. Keep the pending call index and hashes with the outputs until a receipt resolves them.
+///
+/// The verifier does not know the chain, so its calls go on succeeding for a block another leader has landed in front of: `stillOnTop()` (when
+/// given) is asked before each call is sent, and a false answer ends the settlement with an error that has `stale` set, before that call is paid
+/// for. A `stillOnTop` that fails to answer is no answer: the settlement goes on. After each mined call the node is waited for (`lagMs`, asked
+/// every `lagPollMs`) to read the block that call was mined in, so the next call is not run against a node a block behind.
+export async function settle({ rpc, send, from, verifier, calls, log = () => {}, verified = null, progress = { outs: [], mined: 0 }, onProgress = () => {}, tries = 3, lateSecs = 600, stillOnTop = null, lagMs = 30_000, lagPollMs = 1000 }) {
   // every call's size is known before the first is sent, a streaming step's within the bound on the state it carries
   const fixed = calls.map((c) => (c.data != null ? bytesOf(c.data).length : c.step != null ? 4 + 32 * 5 + bytesOf(c.chunk).length + STATE_BOUND_BYTES : null)).filter((n) => n != null);
   const over = fixed.find((n) => !fitsMempool(n));
@@ -122,16 +141,18 @@ export async function settle({ rpc, send, from, verifier, calls, log = () => {},
     if (r.status !== '0x1') { moved(); throw new Error(`tx ${r.transactionHash} reverted`); }
     return r;
   };
-  const noteMined = (i, r) => {
+  const noteMined = async (i, r) => {
     progress.mined = i + 1;
     moved();
     log({ zirenSettled: i + 1, of: calls.length, tx: r.transactionHash, gas: Number(BigInt(r.gasUsed)) });
+    // Also wait after a recovered or final receipt, before the next simulation or verification read.
+    await nodeReaches(rpc, r.blockNumber, lagMs, lagPollMs);
   };
   if (progress.pending) {
     const index = progress.pending.index;
     try {
       const r = await pendingReceipt();
-      noteMined(index, r);
+      await noteMined(index, r);
       if (index + 1 === calls.length) return;
     } catch (e) {
       if (progress.pending) throw e; // an unreadable or absent receipt is not a failed transaction
@@ -142,6 +163,11 @@ export async function settle({ rpc, send, from, verifier, calls, log = () => {},
   const sent = new Array(calls.length).fill(0);
   let i = await resume(outs.length);
   while (i >= 0) {
+    if (stillOnTop) {
+      let on = true;
+      try { on = (await stillOnTop()) !== false; } catch { /* no answer is no reason to stop */ }
+      if (!on) { const e = new Error(`another block landed in front of this one: the settlement stops before call ${i}`); e.stale = true; throw e; }
+    }
     if (sent[i]++ >= tries) throw new Error(`call ${i} of the hash leg's settlement failed ${tries} times`);
     try {
       let r;
@@ -153,7 +179,7 @@ export async function settle({ rpc, send, from, verifier, calls, log = () => {},
         moved();
         r = await pendingReceipt();
       }
-      noteMined(i, r);
+      await noteMined(i, r);
       if (i + 1 === calls.length) return;
       i = await resume(i + 1);
     } catch (e) {

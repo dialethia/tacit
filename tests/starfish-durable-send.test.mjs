@@ -150,7 +150,7 @@ if (process.argv[2] === 'worker') {
     const source = readFileSync(new URL('../starfish-leader/leader.mjs', import.meta.url), 'utf8');
     const body = source.slice(source.indexOf('function sendHeld('), source.indexOf('function dropHeld('));
     let signed = 0;
-    const invoke = runInNewContext(body + '; sendHeld', { heldFile: { save: () => { throw new Error('disk full'); } }, said: e => e.message, sendNow: () => { signed++; } });
+    const invoke = runInNewContext(body + '; sendHeld', { heldFile: { save: () => { throw new Error('disk full'); } }, said: e => e.message, sendJournaled: () => { signed++; } });
     assert.throws(() => invoke({}, to, data, {}), e => e.transactionJournal);
     assert.equal(signed, 0);
   });

@@ -11,7 +11,7 @@ import { sha256, concatBytes } from '../dapp/vendor/tacit-deps.min.js';
 import { ABI, decodeLand, readLand, landCalldata, landRefusal, stuckAt, capsOf, landInputFromTrace, callTraceFromParity, listsMatch, listHash, memoHash, calldata, calldataOf, returned, encode, decode, eventArgs, topic, errorName, hexOf, bytesOf, wordOf } from '../starfish-leader/abi.mjs';
 import { archiveEntry, loadArchive } from '../starfish-leader/archive.mjs';
 import { exitsIn, movesIn, splitKey } from '../starfish-leader/exits.mjs';
-import { feeTerms, quote, blockReady, landCover, payoutGas, worthWei, blockCostWei, blockPays, subsidyLedger, shortfallAccount } from '../starfish-leader/fees.mjs';
+import { feeTerms, quote, blockReady, landCover, payoutGas, worthWei, blockCostWei, blockPays, subsidyLedger, shortfallAccount, forcedYields } from '../starfish-leader/fees.mjs';
 import { fill, proveBoth, zirenLand, zirenDigest, proverEnv } from '../starfish-leader/provers.mjs';
 import { heldToJson, heldFromJson } from '../starfish-leader/held-store.mjs';
 import { settle, twoStep, readCalls, zirenVerified, fitsMempool, settlementGas, MEMPOOL_TX_BYTES, TX_ENVELOPE_BYTES, TX_GAS_CAP } from '../starfish-leader/ziren.mjs';
@@ -537,6 +537,39 @@ assert.equal(sent.length, 0);
   let finished = false;
   await zirenLand({ command: 'builtin', builtin: async () => { finished = true; throw new Error('tx reverted'); }, proof: '0x', publicValues: PV, dir, height: 10, verified: async () => finished });
   await assert.rejects(zirenLand({ command: 'builtin', builtin: async () => { throw new Error('tx reverted'); }, proof: '0x', publicValues: PV, dir, height: 10, verified: async () => false }), /tx reverted/);
+  // a block that lost its race: `stillOnTop` is asked before each call is sent, and a false answer ends the settlement before that call is paid for
+  // (the verifier does not know the chain, so its calls would go on succeeding), with `stale` set; an answer that fails is no answer
+  const ALL = ['begin', 'step 0', 'step 1', 'step 2'];
+  e = new Entry(); h = harness(e);
+  let asked = 0;
+  const lost = await settle({ rpc: h.rpc, send: h.send, from: '0xme', verifier: VER, calls: streamCalls, verified: h.verified, stillOnTop: async () => ++asked < 2 }).then(() => null, (x) => x);
+  assert.ok(lost?.stale === true && /another block landed in front/.test(lost.message), 'the settlement stops with a stale error');
+  assert.deepEqual(h.mine, ['begin'], 'begin was sent; no step after another block landed');
+  assert.equal(asked, 2, 'asked before begin and before step 0, and not again');
+  e = new Entry(); h = harness(e);
+  await settle({ rpc: h.rpc, send: h.send, from: '0xme', verifier: VER, calls: streamCalls, verified: h.verified, stillOnTop: async () => { throw new Error('fetch failed'); } });
+  assert.deepEqual(h.mine, ALL, 'a node that cannot say never stops a settlement');
+  e = new Entry(); h = harness(e);
+  await settle({ rpc: h.rpc, send: h.send, from: '0xme', verifier: VER, calls: streamCalls, verified: h.verified, stillOnTop: async () => true });
+  assert.deepEqual(h.mine, ALL, 'still on top: the whole settlement');
+  // the leader asks the chain's state against the block's parent state before every call
+  assert.match(readFileSync(fileURLToPath(new URL('../starfish-leader/leader.mjs', import.meta.url)), 'utf8'), /stillOnTop: async \(\) => \(await one\('state'\)\) === wordOf\(pv, 0\)/, 'landHeld hands settle the chain-state check');
+  // a node a block behind: after each mined call the node is waited for to read that call's block before the next call is run
+  e = new Entry(); h = harness(e);
+  const trace = []; let polls = 0;
+  const behind = { call: async (m, p) => { if (m === 'eth_blockNumber') { trace.push('poll'); return ++polls < 3 ? '0x63' : '0x64'; } trace.push('run'); return h.rpc.call(m, p); } };
+  const sentAt = (block) => async (to, data, o) => { trace.push('send'); return { ...(await h.send(to, data, o)), blockNumber: block }; };
+  await settle({ rpc: behind, send: sentAt('0x64'), from: '0xme', verifier: VER, calls: streamCalls, verified: h.verified, lagPollMs: 1 });
+  assert.deepEqual(trace.slice(0, 7), ['run', 'send', 'poll', 'poll', 'poll', 'run', 'send'], 'begin is run and sent, the node is polled until it reads begin\'s block, then step 0 is run');
+  assert.deepEqual(h.mine, ALL);
+  assert.equal(trace.filter((x) => x === 'poll').length, 3 + 3, 'three polls after begin, then one after each other call, the last included');
+  // a node that never catches up is waited for only so long, and is no failure
+  e = new Entry(); h = harness(e);
+  const stuck = { call: async (m, p) => (m === 'eth_blockNumber' ? '0x01' : h.rpc.call(m, p)) };
+  const t1 = Date.now();
+  await settle({ rpc: stuck, send: sentAt('0x64'), from: '0xme', verifier: VER, calls: streamCalls, verified: h.verified, lagMs: 30, lagPollMs: 5 });
+  assert.deepEqual(h.mine, ALL, 'the settlement is done all the same');
+  assert.ok(Date.now() - t1 < 3000, 'and the wait was cut short');
 }
 
 // ── the provers: one leg failing stops the other, and the attempt ends only once both have ended; their environment holds no secret of the
@@ -631,3 +664,15 @@ assert.equal(shortfallAccount({ due: false, spends: 0 }), 'users', 'nothing due,
   assert.equal(blockPays({ worth: 1000n, cost, spent: users.spent(now), budget: cost * 2n }).ok, true, 'the next small spend is still admitted');
 }
 console.log('starfish leader units: all passed');
+
+// a leader set to leave due queue entries to the others holds off only while it has no spends, does not lead, and a block landed within WINDOW + yield
+{
+  const base = { yieldSecs: 3600, waiting: 0, isLead: false, now: 10_000, lastLanded: 9_000, window: 600 };
+  assert.strictEqual(forcedYields(base), true, 'a recent block: leave the entry to the others');
+  assert.strictEqual(forcedYields({ ...base, yieldSecs: 0 }), false, 'off by default');
+  assert.strictEqual(forcedYields({ ...base, waiting: 3 }), false, 'its own spends are waiting');
+  assert.strictEqual(forcedYields({ ...base, isLead: true }), false, 'it leads the slot');
+  assert.strictEqual(forcedYields({ ...base, now: 9_000 + 600 + 3600 - 1 }), true, 'one second short of the limit');
+  assert.strictEqual(forcedYields({ ...base, now: 9_000 + 600 + 3600 }), false, 'nothing landed for the whole time: it builds');
+}
+

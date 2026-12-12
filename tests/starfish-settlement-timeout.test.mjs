@@ -136,3 +136,25 @@ test('held-store rejects malformed pending hashes and out-of-range call indexes'
     }
   });
 });
+
+test('a recovered receipt waits for the node and a competing landing stops the next payment', async () => {
+  const trace = [];
+  const progress = { outs: [new Uint8Array([1])], mined: 0, pending: { index: 0, hashes: ['0xaa'] } };
+  let head = 8;
+  const rpc = { call: async method => {
+    trace.push(method);
+    if (method === 'eth_getTransactionReceipt') return { status: '0x1', transactionHash: '0xaa', blockNumber: '0xa', gasUsed: '0x1' };
+    if (method === 'eth_blockNumber') return '0x' + (++head).toString(16);
+    if (method === 'eth_call') return hexOf(encode(['bytes'], ['0x02']));
+    throw Error(method);
+  } };
+  await assert.rejects(settle({
+    rpc, progress, verifier: VERIFIER, from: '0x' + '33'.repeat(20), lagPollMs: 1,
+    calls: [{ data: '0x1234' }, { data: '0x5678' }],
+    stillOnTop: async () => { trace.push('check'); return false; },
+    send: async () => { trace.push('send'); throw Error('unexpected payment'); },
+  }), e => e.stale === true);
+  assert.equal(progress.mined, 1);
+  assert.equal(progress.pending, undefined);
+  assert.deepEqual(trace, ['eth_getTransactionReceipt', 'eth_blockNumber', 'eth_blockNumber', 'eth_call', 'check']);
+});

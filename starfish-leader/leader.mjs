@@ -59,6 +59,12 @@
 //   POLL_SECS       how often it looks (default 6); LOG_LAG_BLOCKS  logs are read this many blocks behind the head (default 2)
 //   HOLD_FORCED (default on; 0 builds at once for any entry): entries not yet due wait for one that is, or for a block built for spends, so a stranger's cheap entry
 //                   does not make the leader pay a whole landing
+//   PULL_NODE, PULL_TOKEN  for a leader that takes no connection in: poll another leader's node for its waiting spends (GET /spends, with the peer token that node
+//                   sets as TACIT_NODE_PEER_TOKEN) and give them to this node
+//   PEER_NODES     other seat holders' nodes (https origins on a DNS name, comma apart): each spend waiting in this node is also posted to them (mirror.mjs)
+//   FORCED_YIELD_SECS (default 0, never): a second leader sets this to leave due queue entries to the house. With no spend of its own waiting, and not
+//                   leading the slot, it builds for an entry only once nothing has landed for WINDOW + this many seconds (an hour is a sensible value),
+//                   so two leaders do not prove the same block; the chain still never waits on it, because after that time it builds
 //   FORCED_PER_BLOCK (0: every entry whose Forced event has been read, up to MAX_FORCED), FORCED_SOFT_SECS (30)  how the forced queue is taken
 //                   (../tacit-leader/queue.mjs): a number above 0 takes that many a block beyond those due within LAND_MARGIN_SECS. Either way a
 //                   block reaches every entry that could be overdue by the latest it may land, so no entry posted before it is built can make it
@@ -100,7 +106,8 @@ import { archiveEntry, loadArchive } from './archive.mjs';
 import { exitsIn, movesIn, splitKey } from './exits.mjs';
 import { proveBoth, zirenLand, zirenDigest, stopAll, proverEnv } from './provers.mjs';
 import { settle, twoStep, readCalls, zirenVerified, fitsMempool, settlementGas, TX_GAS_CAP } from './ziren.mjs';
-import { feeTerms, quote, blockReady, landCover, payoutGas, worthWei, blockCostWei, blockPays, subsidyLedger, shortfallAccount } from './fees.mjs';
+import { peerOrigins, mirrorSpends, pullSpends } from './mirror.mjs';
+import { feeTerms, quote, blockReady, landCover, payoutGas, worthWei, blockCostWei, blockPays, subsidyLedger, shortfallAccount, forcedYields } from './fees.mjs';
 import { makeRegistrar } from './registry.mjs';
 import { readLogs, mayGiveUp, allBehind } from './reads.mjs';
 import { followStore } from './follow-store.mjs';
@@ -146,6 +153,7 @@ const POLL = Number(env.POLL_SECS || 6) * 1000;
 const SEATS_WANT = Number(env.LEADER_SEATS || 0);
 const LOG_LAG = Number(env.LOG_LAG_BLOCKS ?? 2);
 const HOLD_FORCED = env.HOLD_FORCED !== '0';
+const FORCED_YIELD = Number(env.FORCED_YIELD_SECS ?? 0);
 const FORCED_PER_BLOCK = Number(env.FORCED_PER_BLOCK ?? 0), FORCED_SOFT = Number(env.FORCED_SOFT_SECS ?? 30);
 const LAND_GAS = BigInt(env.LAND_GAS || (ZIREN_LAND ? (env.ZIREN_PROOF === 'zk' ? 70_000_000 : 45_000_000) : 16_777_216));
 /// What the held block's settlement and landing may still take, for the wallet check.
@@ -190,7 +198,7 @@ const stalled = (s) => log({ txStalled: { nonce: s.nonce, secs: s.secs, hashes: 
 const send = (to, data) => withTxLock(() => sendTx(rpc, KEY, to, data, { chainId, keepPolling: true, onStall: stalled }));
 // (within the lock: the hash leg's settlement and the landing, one after another with consecutive nonces)
 // A consumed nonce without a known receipt now requires reconciliation, including when the V1 leader shares this key.
-const sendNow = (to, data, { gas = null, intent } = {}) => sendDurable(rpc, KEY, to, data, { store: transactions, intent, chainId, gas, giveUpWhenNonceTaken: true, keepPolling: true, onStall: stalled });
+const sendJournaled = (to, data, { gas = null, intent } = {}) => sendDurable(rpc, KEY, to, data, { store: transactions, intent, chainId, gas, giveUpWhenNonceTaken: true, keepPolling: true, onStall: stalled });
 
 async function node(method, path, body) {
   const r = await fetch(`http://${NODE_ADDR}${path}`, {
@@ -720,6 +728,11 @@ async function step() {
   if (!ready && !due) { firstSeen = null; return; }
   firstSeen ??= Date.now();
   if (!blockReady({ waiting: ready, forced: due ? take : 0, firstSeen, now: Date.now(), baseFee, minSpends: MIN_SPENDS, maxWaitMs: MAX_WAIT, batchGwei: BATCH_GWEI, target: BATCH_TARGET, waitMs: BATCH_WAIT })) return;
+  // a leader set to leave due entries to the others waits, when no spend of its own is waiting and it does not lead, until nothing has landed for WINDOW + FORCED_YIELD_SECS
+  if (FORCED_YIELD > 0 && !(Number(ready) > 0)) {
+    const lead = String(await one('turn', [], { contract: 'ITurns', to: TURNS })).toLowerCase();
+    if (forcedYields({ yieldSecs: FORCED_YIELD, waiting: ready, isLead: BigInt(lead) === 0n || lead === me, now, lastLanded, window: WINDOW })) { if (waitingSaid !== 'yield') { waitingSaid = 'yield'; log({ waiting: 'leaving a due queue entry to the other leaders', yieldSecs: FORCED_YIELD }); } return; }
+  }
   // whose turn it is: the seat that leads (anyone where none does), or anyone once WINDOW has passed with no block or the queue is backlogged
   if (now < lastLanded + WINDOW && !late) {
     const lead = String(await one('turn', [], { contract: 'ITurns', to: TURNS })).toLowerCase();
@@ -795,7 +808,7 @@ function keepHeld(h) { try { heldFile.save(h); } catch (e) { log({ heldNotKept: 
 // The simulated outputs must also survive restart before their transaction is allowed out.
 function sendHeld(h, to, data, options) {
   try { heldFile.save(h, { durable: true }); } catch (e) { throw Object.assign(new Error(`held checkpoint: ${said(e)}`), { transactionJournal: true }); }
-  return sendNow(to, data, options);
+  return sendJournaled(to, data, options);
 }
 function dropHeld(h) { if (held !== h) return; held = null; try { heldFile.clear(); } catch (e) { log({ heldNotCleared: said(e) }); } }
 function heldFailed(h, what, e) {
@@ -836,12 +849,18 @@ async function landHeld() {
     // (the hash leg's settlement only while verifier 0 is in the set: once it is dropped `land` does not ask it)
     if (ZIREN_LAND && !(Number(await one('disabled')) & 1) && !(await verified())) {
       try {
+        const sendNow = (to, data, { gas, callIndex }) => sendHeld(h, to, data, { gas, intent: `settlement:${height}:${pv}:${callIndex}` });
         await zirenLand({
           command: ZIREN_LAND, proof: proofs[0], publicValues: pv, verifier: zirenVerifier, dir: PROVE_DIR, height, timeoutMs: ZIREN_LAND_MS, env: PROVER_ENV,
-          builtin: () => settle({ rpc, send: (to, data, options) => sendHeld(h, to, data, { ...options, intent: `settlement:${height}:${pv}:${options.callIndex}` }), from: me, verifier: zirenVerifier, calls: h.calls, log, verified, progress: h.progress, onProgress: () => keepHeld(h) }),
+          // (before each call is paid for the block must still be the next one: the verifier does not know the chain, so its calls go on succeeding for a
+          // block another leader landed in front of this one)
+          builtin: () => settle({ rpc, send: sendNow, from: me, verifier: zirenVerifier, calls: h.calls, log, verified, progress: h.progress, onProgress: () => keepHeld(h), stillOnTop: async () => (await one('state')) === wordOf(pv, 0) }),
           verified,
         });
-      } catch (e) { heldFailed(h, 'settlement', e); throw e; }
+      } catch (e) {
+        if (e?.stale) { log({ stale: height, waiting: 'another block landed while its settlement was being paid for', settled: h.progress.mined, of: h.calls?.length ?? null }); return letGo(); }
+        heldFailed(h, 'settlement', e); throw e;
+      }
     }
     // every leg not dropped must accept, as `land` will ask it
     await legsAccept(pv, landProofs, height);
@@ -976,6 +995,38 @@ async function main() {
     allowed: regKey ? async () => !isPaused() && BigInt(await rpc.call('eth_getBalance', [regMe, 'latest'])) >= regMin
       : async () => !isPaused() && (MIN_BALANCE == null || BigInt(await rpc.call('eth_getBalance', [me, 'latest'])) >= MIN_BALANCE) });
   setInterval(() => registrar.tick(), Number(env.REGISTER_SECS || 5) * 1000);
+  // PEER_NODES: the spends waiting in this node are handed on to other leaders' nodes (mirror.mjs), so a seat holder that leads a slot has them to land
+  const PEERS = peerOrigins(env.PEER_NODES), MEMPOOL_FILE = process.env.TACIT_NODE_MEMPOOL;
+  // PULL_NODE + PULL_TOKEN: for a leader that takes no connection in: poll another leader's node (GET /spends, with the peer token that node sets as
+  // TACIT_NODE_PEER_TOKEN) and give what it holds to this node (mirror.mjs)
+  const PULL = peerOrigins(env.PULL_NODE)[0], PULL_TOKEN = env.PULL_TOKEN;
+  if (PULL && PULL_TOKEN) {
+    const pulled = new Set();
+    let pulling = false;
+    log({ pullingSpendsFrom: PULL });
+    setInterval(async () => {
+      if (pulling) return;
+      pulling = true;
+      try {
+        const r = await fetch(`${PULL}/spends`, { headers: { authorization: `Bearer ${PULL_TOKEN}`, accept: 'application/json' }, signal: AbortSignal.timeout(15_000) });
+        if (!r.ok) throw new Error(`the peer node answered ${r.status}`);
+        await pullSpends({ spends: await r.json(), seen: pulled, post: (spend) => node('POST', '/spend', spend) });
+      } catch (e) { log({ pullFailed: said(e) }); } finally { pulling = false; }
+    }, Math.max(POLL, 3000));
+  }
+  if (PEERS.length && MEMPOOL_FILE) {
+    const seenSpends = new Set();
+    let mirroring = false;
+    log({ mirroringSpendsTo: PEERS });
+    setInterval(async () => {
+      if (mirroring) return;
+      mirroring = true;
+      try {
+        const text = existsSync(MEMPOOL_FILE) ? readFileSync(MEMPOOL_FILE, 'utf8') : '[]';
+        await mirrorSpends({ text, peers: PEERS, seen: seenSpends, post: (peer, spend) => fetch(`${peer}/spend`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(spend), signal: AbortSignal.timeout(15_000) }).then((r) => r.arrayBuffer()) });
+      } catch (e) { log({ mirrorFailed: said(e) }); } finally { mirroring = false; }
+    }, Math.max(POLL, 3000));
+  }
   for (;;) {
     try { await step(); } catch (e) { log({ error: said(e), ...(e?.attempts?.length > 1 ? { endpoints: e.attempts } : {}) }); }
     if (again) { again = false; continue; }

@@ -17,11 +17,11 @@ The journal assumes one Starfish leader process owns the archive. It is not a cr
 Run from the repository root:
 
 ```sh
-node --require ./tools/noweb.cjs --test tests/starfish-durable-send.test.mjs tests/starfish-settlement-polling.test.mjs tests/starfish-settlement-timeout.test.mjs tests/starfish-leader-held-store.test.mjs tests/starfish-leader-seat.test.mjs tests/starfish-leader-sync.test.mjs tests/starfish-leader-reads.test.mjs tests/starfish-leader-units.test.mjs tests/starfish-leader-follow-store.test.mjs tests/tacit-leader-rpc.test.mjs
+node --require ./tools/noweb.cjs --test tests/starfish-durable-send.test.mjs tests/starfish-settlement-*.test.mjs tests/starfish-leader-*.test.mjs tests/tacit-leader-rpc.test.mjs
 ```
 
 The new tests terminate and restart child processes with real disk state, real settlement and signing modules, and synthetic RPC responses. Cases include termination before broadcast, after acceptance, after a replacement, and after an accepted-but-disconnected submission. Only nonce zero is signed in these restart cases; recovery uses identical saved bytes and consumes a later receipt. Further checks cover persistence failures, reverts, receipt disappearance, malformed journals, operation identity, and the leader's transaction lock.
 
 These tests do not run the full leader service, real Ethereum execution, funded transactions, or a physical power-loss experiment. The unit suite reports unavailable ABI-artifact comparison and zk-fixture checks separately when their build artifacts are absent.
 
-Rechecked on `starfish-spec` at `05abf4a4c084db1076d91e82fd65acddb8eedf5f` (11 December 2026). The command above passes 40 runner checks on Node 20.20.2. The focused suites and sender suite also pass on Node 25.2.1. The new background `tend` sender behavior is retained and tested both with successful checkpoints and a refused replacement checkpoint. Temporarily moving the initial checkpoint after broadcast makes the save-failure regression fail (one broadcast instead of zero); the mutation is not included.
+On `starfish-spec` at `168535d91`, the command above passes 42 checks on Node 20.20.2 and 25.2.1. A regression test recovers a pending receipt while the RPC node is behind. The leader records the mined step, waits for the node to reach the receipt block, then stops before the next payment when the chain check reports a competing landing.

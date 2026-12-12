@@ -10,11 +10,13 @@ read the code" pointer. Every concrete number was checked against the code or a 
 a document or a measurement recorded outside it. Where a document and the code disagree, the code wins and the disagreement is
 listed in section 10.
 
-**Last updated 2026-12-09.** Items marked *provisional* may change before launch.
+**Last updated 2026-12-12.** For a map of every V2 document, start at [`V2-START-HERE.md`](V2-START-HERE.md).
 
-**V2 is pre-launch and its parameters are being finalized.** The Poseidon2 hardening, the regenerated recursion key map, the new
-WHIR schedule and the regenerated Ziren verifier are recent changes. The pins, the Ziren program key and the final gas figure are
-not recorded yet. See [section 9](#9-status-and-open-items).
+**V2 is live on Ethereum mainnet.** It was deployed on 10 December 2026 (TacitBlocksV2
+`0x0000000000000c9e1d42cbd694a1dd3715e22d83`, deploy block 26,599,069) and landed its first block that day at 16:41 UTC. The
+deployed pins are in [`contracts/starfish/programs/pins.json`](../contracts/starfish/programs/pins.json); where a pin or figure
+quoted in this guide differs from that file, it describes the build before deployment and the file wins. Live state:
+[tacit.finance/starfish](https://tacit.finance/starfish/).
 
 **How to read the labels.** Passages marked "In plain terms" use an everyday picture, and the exact statement follows each one.
 Statements about how SP1 and Ziren work inside that are not described in this repository's code or documents are marked
@@ -414,10 +416,10 @@ The proof is **zero-knowledge** because the FRI commitment is a hiding one (rand
 nothing about the notes. Its public values are ten words: the anchor, the body hash, the asset, two nullifiers, two output
 leaves, and the deposit, exit and fee amounts.
 
-Proof parameters (`spend/src/lib.rs`): blowup 64, folding by 8, 30 queries, 20 bits of query grinding. The code comment records
+Proof parameters (`spend/src/lib.rs`, `NUM_QUERIES`): blowup 64, folding by 8, 32 queries, 20 bits of query grinding. The code comment records
 113 bits proven under the 2026 proximity-gap bound (DKT26, grinding counted), 96.6 under the older BCIKS20 bound, and 128 conjectured. The audit guide
 repeats these. A proof is about 120.5 KB (the audit guide says 119 to 123 KB), which is why a forced spend must fit one
-mempool transaction. More grinding buys little (24 bits gives 112 proven) and costs the wallet 16 times the hashing.
+mempool transaction. More grinding buys little (24 bits at 30 queries gives 112 proven) and costs the wallet 16 times the hashing.
 
 `spend/src/shape.rs` accepts a proof only in its one shape and one encoding, because a zkVM guest cannot catch a panic and a
 malformed proof must be refused, not crash the block program.
@@ -685,7 +687,7 @@ the second leg, for the reason above, and says so plainly.
 **What the Ziren streaming WHIR verifier changes.** On Ethereum the Ziren leg is a verifier contract that OPSuccinct's generator
 produces: pure Solidity and Yul, no pairing, no curve. It checks a WHIR proof (a hash-based proximity test, in the same family as
 FRI, with a cheaper verifier) in three transactions (`begin`, then two `step` calls) that each fit under Ethereum's 16,777,216-gas
-transaction cap. So the hash-based check exists on mainnet today, at about 20M gas a block, shared by every spend in it.
+transaction cap. So the hash-based check runs on mainnet today, at about 20M gas a block, shared by every spend in it.
 
 **Exodus.** It is the one place a user's funds must be recoverable with nothing but hashes: the contract's `TacitV2Hasher` replays
 Poseidon2 and SHA-256 for the Merkle paths and the nullifier absence proof. There is no zkVM and no verifier in that path.
@@ -724,17 +726,16 @@ hash-only chain" (`docs/TACITBLOCKS-V2.md`, "The block verifiers" and "Rollout")
 - **Both legs must accept.** `land` takes one proof per verifier and loops over every verifier not dropped; each must return true
   or the block is refused (`BadProof(i)`). Neither leg alone is enough to land a block. There is no "either one" mode, no
   fallback, and no choice between legs per block. So today the sidecar is an extra requirement, not a substitute.
-- **The set is fixed at deployment**: one to four verifiers, at launch two. The plan puts the hash leg (Ziren) at index 0 and
-  SP1 at index 1. The set can never grow and one verifier always stays.
+- **The set is fixed at deployment**: one to four verifiers. The deployed chain has two: the hash leg (Ziren) at index 0 and
+  SP1 at index 1 (`verifierAt(0)`, `verifierAt(1)`). The set can never grow and one verifier always stays.
 - **Retiring SP1**: `scheduleDrop(1)` by the ops multisig, effective after `DROP_DELAY` (7 days) by anyone's `drop()` call. After
   that, only the Ziren leg is checked, and the chain rests on hashes alone for block validity. A drop can be cancelled.
 - **Retiring Ziren is deliberately hard**: the index-0 leg drops only from a chain that has been retired to a successor and is
   `stuck` (no landing for `skipWait` + 1 day, 8 days on a first stall, with the oldest unreached forced entry overdue throughout).
   A landing cancels a scheduled drop of it. This is a way out for a stalled chain, not a quiet downgrade.
 
-**Which leg is live today.** V2 itself is not deployed: `docs/TacitV2.md` describes the pilot as the next step after the audit and
-the pre-launch freeze of parameters, and this guide could not check mainnet. The leg that is live in production today is V1's, which is SP1 with Groth16.
-Neither V2 leg is live on mainnet, as far as these documents say.
+**Which legs are live.** Both V2 legs, Ziren and SP1, are live on mainnet since 10 December 2026: every V2 block lands only when
+both verify. V1 keeps running beside it on SP1 with Groth16.
 
 **What is not post-quantum until the sidecar is retired.** Because both legs are required, V2 blocks stay forgeable by anyone who
 can break BN254 *and* find a flaw in the Ziren leg. A quantum computer alone does not forge a block, because the Ziren leg still
@@ -822,7 +823,9 @@ records two rebuilds at different paths gave the same output, and that SP1's leg
 on one machine only (`docs/TACITBLOCKS-V2.md`, "The pinned programs"). Any change to `block/`, `spend/`, `vendor/`, `sp1-block/` or
 `ziren-block/` changes the keys.
 
-The pins in the repository today are not final. In `pins.json`, `ziren.entry_codehash` is now recorded (`0xcb04bb9a...6fee06`, 13,338 bytes, one build, not yet rebuilt to confirm it reproduces), the Ziren program key is `0x00c2ea52...fa1e7`, and `code.ziren_kernels_hash` stays `null` until a deployment rehearsal (it hashes the kernels at their deployed addresses).
+The deployed pins are final and recorded in `pins.json`: the Ziren entry code hash is `0xebdaade5...864c`, equal to the code
+deployed on mainnet, the Ziren program key is `0x003476c2...2e91`, and `code.ziren_kernels_hash` hashes the kernels at their
+deployed addresses. Hashes quoted elsewhere in this guide (`0xcb04bb9a...`, `0x00c2ea52...`) belong to the build before deployment.
 
 **Where to read the code:** `contracts/starfish/src/SP1BlockVerifier.sol`, `ZirenBlockVerifier.sol`, `programs/pins.sh`,
 `programs/pins.json`, `e2e/README.md` (what was landed with both real proofs), `e2e/prove-ziren-rec-leg.sh`,
@@ -1037,8 +1040,8 @@ The owner's EIP-712 signature completes the deposit or reclaims. A TAC box first
 
 ### 7.4 Caps and `setCaps`
 
-Each asset has a cap on what the chain holds for its notes. At launch: 10 ETH, 100,000 TAC, 25,000 DAI, 10 wstETH (runbook,
-`docs/TacitV2.md`; the live value is `capOf`). Caps limit **deposits only**, never exits, moves or reclaims.
+Each asset has a cap on what the chain holds for its notes. Since launch: 10 ETH, 100,000 TAC, 25,000 DAI, 10 wstETH (the live
+value is `capOf`). Caps limit **deposits only**, never exits, moves or reclaims.
 
 The ops multisig sets them with `setCaps`, at most once per `TIME_WINDOW` (1 hour). Each block names the caps it took deposits
 under (word 17), and the contract holds it to those in force at the block's time, so a block proven just before a change still
@@ -1147,10 +1150,10 @@ alternative route.
 | Memo | 1,152 bytes of calldata each | Constant `MEMO_LEN` |
 | Landing of 16 forced entries (32 memos) | 45,924 bytes, 678,156 gas by the calldata formula, about 590K of it the memos; EIP-7623 floor 1,716,390 | `forge test --match-test test_aLandingOfSixteenHeavyForcedEntriesFitsOneTransaction -vv`, run for this guide |
 | `land` execution, stub verifiers, same 16 heavy entries | 1,200,734 | Same test |
-| `land` for a normal block | 0.4M to 0.8M | Audit guide, from a mainnet-fork deploy |
-| Ziren three settlement transactions | 19,746,216 (Q6, earlier setup) | Audit guide. To be re-measured. |
+| `land` for a normal block | 466,521 to 673,257 | Mainnet, blocks 1 to 15 (gas used by each landing transaction) |
+| Ziren three settlement transactions | 19,956,664 to 20,006,428 (`begin` about 11.65M, then about 2.97M to 3.01M and 5.34M) | Mainnet, blocks 1, 14 and 15; 19,951,281 on local Anvil before deployment |
 | SP1 Groth16 check | 258,489 (real proof) or 214,205 (Praxis sample) | Runbook; the same test's log |
-| Whole block | about 20M gas over four transactions | `docs/TacitV2.md`, audit guide |
+| Whole block | 20.5M to 20.7M gas over four transactions | Mainnet, blocks 1, 14 and 15 |
 
 **Where to read the code:** `src/TacitBlocksV2.sol`, `src/TacitSeatsV2.sol`, `src/TacitV2Boxes.sol`, `src/TacitV2Zap.sol`,
 `src/TacitV2Hasher.sol`, `script/DeployTacitBlocksV2.s.sol` (checks code hashes and every immutable after deploy),
@@ -1197,10 +1200,14 @@ bytes and the hash checks. Recorded results (`fv/RESULTS.md`): 20,000 runs x 200
 (before the packed-pools change), 10,000 x 200 for boxes and the zap, and 100,000 runs each for the two legs. Run commands are in
 the file. One check, solvency, fails only on forge 1.5.1 to 1.7.1 (section 9).
 
-### Formal verification, as recorded in `fv/RESULTS.md`
+### Formal verification
+
+Start with [`fv/OVERVIEW.md`](../contracts/starfish/fv/OVERVIEW.md), which explains all of it in plain words. The tool results
+below are recorded in `fv/RESULTS.md`; the Lean work is in `fv/lean/`.
 
 | Tool | What it covers | Result |
 |---|---|---|
+| Lean 4.19.0 (`fv/lean/`) | 833 theorems about models of the block program and the contract: funds and accounting, what a block may do, landing and liveness, trees, the spend relation and its encodings, parameter arithmetic, memos | All kernel-checked, using only Lean's three standard axioms. The models are transcribed by hand and checked against the code by differential tests, not by a refinement proof; premises are listed in `fv/lean/AXIOMS.md`, limits in `fv/lean/LIMITATIONS.md` |
 | Halmos 0.3.3 | 11 checks: withdraw, deposit and reclaim solvency; SP1 leg key and gateway refusal; `land` refusing when any verifier refuses; governance access and no fund movement; withdraw never paying a dead end | 11 of 11 pass, proofs only for the functions they call. `land` past the verifier check, `exit`, `freeze`, `switchTac` are not symbolically covered: Halmos hits a SHA-256 tool bug. |
 | Fuzz (forge invariants) | Solvency, caps, only-proofs-move-notes, governance, forced inclusion, deposits, withdrawals, TAC switch, boxes, zap, legs, reentrancy, exodus | Pass, with the one open solvency failure |
 | Mutation | 44 mutants (25 on the chain after packed pools) | All killed |
@@ -1242,7 +1249,8 @@ forge script script/DeployTacitBlocksV2.s.sol --sig 'codePins()'
 
 Where a thing is unfinished or unverified, it says so.
 
-**Recorded since the regeneration (verifier results are final for this build; the rest may still change before launch)**
+**Recorded for the 2026-12-09 build, before deployment.** The pins below were superseded at deployment on 2026-12-10 by those in
+[`pins.json`](../contracts/starfish/programs/pins.json); the method and the verifier results carry over.
 - The Poseidon2 30-round change passed an independent check (6.1). Its constants are in the fork, not in this repository.
 - **Pins.** Both legs reproduced on two separate machines from the committed sources with the fork. SP1's ELF SHA-256
   (`efcce84a...ed2842`) and program key (`0x006dcdbb...9f6d`) equal the pins. Ziren's ELF SHA-256 (`afdcbb65...b435`) is unchanged and its
@@ -1268,9 +1276,12 @@ Where a thing is unfinished or unverified, it says so.
   verified, 0 violations. `params.py` at Q6: weakest component 145.00 bits, union of 27 components 142.02.
 - **Not run on this build:** two tests that need a file no generator produces (`testSavedFullShrinkWhirComponent`,
   `testSavedPackedWhirComponentParity`); Halmos on the new Yul; a second rebuild to confirm the entry code hash is reproducible; a build
-  without the `begin` hardening to isolate the gas change; Q6 fixtures for some starfish tests. `code.ziren_kernels_hash` stays `null`
-  until a deployment rehearsal. Nothing on chain ties the Ziren entry to the program key (the entry exposes no key).
-- The runbook's fork rehearsal script is not written.
+  without the `begin` hardening to isolate the gas change; Q6 fixtures for some starfish tests. Nothing on chain ties the Ziren
+  entry to the program key (the entry exposes no key).
+
+**At deployment (2026-12-10).** Both legs were rebuilt on the prover machine and matched every pin, a mainnet-fork rehearsal of the
+deploy passed, and `code.ziren_kernels_hash` was recorded. The deployed Ziren entry's code hash equals `ziren.entry_codehash`
+(`0xebdaade5...864c`), and the eight Solidity contracts are source-verified on Sourcify.
 
 **Packed-pools solvency invariant: a forge artifact on 1.5.1 to 1.7.1 (mechanism not identified)**
 - The solvency invariant fails for fixed seeds under **forge 1.5.1** and passes under **forge 1.10.0**, deterministically per seed and version:
@@ -1289,8 +1300,9 @@ Where a thing is unfinished or unverified, it says so.
 
 **Post-quantum limits (exact)**
 - The SP1 leg, the wallet-signature sign-in, the exodus payout addresses, box signatures and the secp256k1 half of memos are
-  classical (section 3.10). Spend proof security is 109 (DKT26) or 96 (BCIKS20) bits proven, and 128 conjectured, classical
-  figures. No quantum figure is recorded for it.
+  classical (section 3.10). Spend proof security (32 queries) is about 113.5 bits under DKT26 with the 20 grinding bits credited
+  (about 95.8 with no credit) and 96.6 under BCIKS20, with 128 conjectured: classical figures. No quantum figure is recorded for
+  it. (109 and 89.8 are the same calculator at 30 queries, the setting before.)
 - The Poseidon2 digest's quantum collision resistance is about 83 bits by the textbook count, for an ideal 8-element hash; this is a
   benchmark, not a proven level for the fixed Poseidon2.
 - The Ziren leg has no proven end-to-end quantum security level, no NIST category, and no certified query bound; see section 3.10
@@ -1300,13 +1312,13 @@ Where a thing is unfinished or unverified, it says so.
 **Verification and audit**
 - The outside audit of the contracts and the recursion route is in progress (PR #267). The recursion circuit is reviewed internally,
   not audited by outsiders.
-- Formal verification is partial: see section 8. Open items there: bounded or tested-only properties B1, B4, B6; symbolic coverage
+- Formal verification is partial: see section 8 and `fv/OVERVIEW.md`. Open items there: bounded or tested-only properties B1, B4, B6; symbolic coverage
   of `land`, `exit`, `freeze`, `switchTac`; a stronger timing model; Kontrol and Certora not run; the generated Ziren verifier not
   proven.
 - The Ziren leg's pins reproduced on two separate machines (see Pins above), but only with the fork build, not with `pins.sh` as committed.
 
 **Other**
-- Wallet in a browser: the bindings compile to WebAssembly but have not run there (`docs/TACITBLOCKS-V2.md`, "Not yet"). The wallet
+- Wallet in a browser: the bindings compile to WebAssembly but have not run there (`docs/TACITBLOCKS-V2.md`, "Still open"). The wallet
   UI is out of scope.
 - Real multi-shard proving times on a GPU for Ziren are not recorded (it needs Docker).
 - With CPU provers, the leader's 600 s exclusive window never applies (runbook).
@@ -1320,7 +1332,8 @@ Where a thing is unfinished or unverified, it says so.
 - Ziren verifier figures (140 of 140 mutants, 0 disagreements in 1,514 cases, 51 of 60,864 wire flips) belong to the previous build. `fv/RESULTS.md` and the audit guide now label them so and give the regenerated build's figures.
 - The key map had 41,911 keys before and has 41,910 now; the difference is unexplained.
 - `docs/TacitV2.md` says "the tuned Ziren verifier brings a block down to about 18.5M" and about 19.5M for the three Ziren
-  transactions. The audit guide gives 19,746,216 (Q6) and 19,563,178 (previous default). The audit guide is the later measurement.
+  transactions. The audit guide gives 19,746,216 (Q6) and 19,563,178 (previous default). Mainnet blocks measure 19,956,664 to
+  20,006,428 for the three Ziren transactions (section 7.9), which supersedes both.
 - `docs/TacitV2.md` says an exit's proof "checks only those two" and shows "about 20M gas in four transactions". The gas test
   shows `land` execution with stub verifiers at 1,200,734 gas for 16 of the heaviest forced entries, above the "0.4M to 0.8M"
   the guide gives for ordinary blocks. Both are correct for what they measure.
@@ -1391,6 +1404,6 @@ Then, to go deep:
 - `contracts/starfish/wallet/src/keys.rs`, `memo.rs`, `wallet.rs`, `exodus.rs`: keys, memos, scanning, the exodus calls.
 - `contracts/starfish/src/ZirenBlockVerifier.sol`, `SP1BlockVerifier.sol`, `programs/pins.sh`: the verifier set and pins.
 - `contracts/starfish/e2e/README.md` and `prove-ziren-rec-leg.sh`: how real proofs were produced and landed.
-- `contracts/starfish/fv/RESULTS.md` and `fv/ziren/params.py`: what was proven, fuzzed and not run.
+- `contracts/starfish/fv/OVERVIEW.md`, then `fv/RESULTS.md` and `fv/ziren/params.py`: what was proven, fuzzed and not run.
 - `docs/V2-DEPLOY-RUNBOOK.md`: the order of the release.
 - `docs/EVM-POOL.md` and `docs/STEALTH-WITHDRAW.md`: V1's pay pool and stealth exits, background only (not read in detail for this guide).
