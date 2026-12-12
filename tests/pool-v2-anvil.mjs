@@ -56,10 +56,10 @@ export async function startPool({ port = 18547 } = {}) {
 
 /**
  * The relayer for pool `P` (startPool's result): the real API on a local port and the real sender, ticking every `tickMs` like the
- * watchtower. The sender's key is new and funded with 10 ETH from anvil's account 0. `pause()` stops the loop (waiting out a tick in
- * flight), `tick()` runs one round by hand.
+ * watchtower. The sender's key is new and funded with 10 ETH from anvil's account 0, or `priv` (already funded: a real network). `pause()`
+ * stops the loop (waiting out a tick in flight), `tick()` runs one round by hand.
  */
-export async function startRelay(P, { tickMs = 300 } = {}) {
+export async function startRelay(P, { tickMs = 300, priv: givenKey = null } = {}) {
   const { createMemDriver } = await import('../server/driver-mem.mjs');
   const { createCacheStorage } = await import('../server/cache-mem.mjs');
   globalThis.caches ??= createCacheStorage({ maxBytes: 8 * 1024 * 1024 });
@@ -75,12 +75,12 @@ export async function startRelay(P, { tickMs = 300 } = {}) {
   server.keepAliveTimeout = 0;
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const api = `http://127.0.0.1:${server.address().port}`;
-  const priv = bytesToHex(secp.utils.randomPrivateKey());
+  const priv = givenKey ?? bytesToHex(secp.utils.randomPrivateKey());
   const sender = makePoolV2Relay({
     kv: env.REGISTRY_KV, chainId, contracts: { pool: P.pool, escrow: P.escrow }, assets: { 1: { weiPerUnit: String(UNIT) } },
     priv, rpc: makeEthRpc([P.url]), secp, keccak256: keccak_256, log: (m) => console.log(`  ${m}`),
   });
-  await P.send(P.accounts[0], sender.address, '0x', 10n ** 19n);
+  if (!givenKey) await P.send(P.accounts[0], sender.address, '0x', 10n ** 19n);
   let paused = false, running = null;
   const tick = () => (running ||= sender.tick().finally(() => { running = null; }));
   const timer = setInterval(() => { if (!paused) tick().catch((e) => console.log(`  relay tick: ${e.message}`)); }, tickMs);
