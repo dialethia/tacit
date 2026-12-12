@@ -8,7 +8,7 @@ const parent = word(0xab);
 function check(overrides, calls = []) {
   const replies = { head: '0x64', state: word(5), height: word(5), ...overrides };
   const rpc = {
-    urls: ['primary', 'secondary'],
+    urls: ['primary'],
     async ask(url, method, params) {
       assert.equal(url, 'primary');
       let field = 'head';
@@ -42,4 +42,52 @@ for (const field of ['head', 'state', 'height']) {
   }
 }
 await assert.rejects(check({ height: word(1n << 64n) }), /invalid settlement height/);
-console.log('settlement state: 12 decisions, 25 malformed responses, 3 read failures passed');
+
+// Restart at the fallback's own head even if the first endpoint failed at height.
+for (const failed of ['head', 'state', 'height', 'malformed', 'none', 'all']) {
+  const trace = [];
+  const rpc = {
+    urls: ['primary', 'secondary'],
+    async ask(url, method, params, options) {
+      const primary = url === 'primary';
+      const tag = primary ? '0x64' : '0x65';
+      const field = method === 'eth_blockNumber' ? 'head' : params[0].data === selector('state') ? 'state' : 'height';
+      trace.push([url, field, options.tries, options.timeoutMs, params[1]]);
+      if (failed === 'all' || (primary && failed === field)) throw Error(url + ' offline');
+      if (field === 'head') return tag;
+      if (field === 'state') return word(7);
+      if (primary && failed === 'malformed') return '0x';
+      return word(primary ? 4 : 5);
+    },
+  };
+  const result = settlementStillCurrent(rpc, 'chain', 5, parent);
+  if (failed === 'all') await assert.rejects(result, /secondary offline/);
+  else assert.equal(await result, failed === 'none');
+  const fields = ['head', 'state', 'height'];
+  const first = { head: 1, state: 2, all: 1 }[failed] ?? 3;
+  const second = failed === 'none' ? 0 : failed === 'all' ? 1 : 3;
+  assert.deepEqual(trace.map(([url, field]) => [url, field]), [
+    ...fields.slice(0, first).map(f => ['primary', f]),
+    ...fields.slice(0, second).map(f => ['secondary', f]),
+  ]);
+  for (const [url, field, tries, timeout, tag] of trace) {
+    assert.equal(tries, 0);
+    assert.ok(timeout > 0 && timeout <= 5000);
+    if (field !== 'head') assert.equal(tag, url === 'primary' ? '0x64' : '0x65');
+  }
+}
+
+// A well-formed but falsely advanced first answer still wins. No quorum is attempted.
+const seen = [];
+const ahead = {
+  urls: ['primary', 'secondary'],
+  async ask(url, method, params) {
+    seen.push(url);
+    if (method === 'eth_blockNumber') return '0x64';
+    if (url === 'secondary') return parent;
+    return params[0].data === selector('state') ? word(7) : word(100);
+  },
+};
+assert.equal(await settlementStillCurrent(ahead, 'chain', 5, parent), false);
+assert.deepEqual(seen, ['primary', 'primary', 'primary']);
+console.log('settlement state: 12 decisions, 25 malformed responses, 3 read failures, 6 endpoint cases and false advance passed');
