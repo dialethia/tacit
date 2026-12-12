@@ -80,4 +80,5 @@ export async function buildSpend({ keys, scanner, chainId, pool, asset, pay = []
 }
 
 /** A prover over snarkjs (the page's vendored bundle or the npm package) with the circuit's wasm and zkey (URLs or bytes). */
-export const makeProver = ({ snarkjs, wasm, zkey }) => (input) => snarkjs.groth16.fullProve(input, wasm, zkey);
+export const makeProver = ({ snarkjs, wasm, zkey, singleThread = false }) => (input) =>
+  snarkjs.groth16.fullProve(input, wasm, zkey, undefined, undefined, singleThread ? { singleThread: true } : undefined);

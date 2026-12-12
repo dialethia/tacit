@@ -38,6 +38,10 @@ export const API_CARRIED = [
   ['GET', /^\/crossout\/(relay|minted)$/],   // a bridge's Bitcoin step (its claim id, the Bitcoin key it pays) and the reads that follow it
   ['POST', /^\/crossout\/relay$/],
   ['GET', /^\/reflection\/eth-state\/covers$/],   // read with the block of that bridge's burn
+  // pool v2's relayer (dapp/pool-v2/relay.js): a spend's quote, its submission (the proven transaction) and its state
+  ['GET', /^\/pool-v2\/relay\/(info|status)$/],
+  ['POST', /^\/pool-v2\/relay\/quote$/],
+  ['POST', /^\/pool-v2\/relay\/submit$/],
   // a script's or an address's history and a transaction, read from the explorers (dapp/esplora-route.js): the explorer sees this service, not the person asking
   CHAIN_MAIN_READ_ENTRY,
   CHAIN_MAIN_LOCK_ENTRY,
