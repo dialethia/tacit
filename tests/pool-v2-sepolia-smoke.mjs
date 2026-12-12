@@ -61,8 +61,23 @@ const receipt = async (hash, timeoutMs = 300e3) => {
   }
   throw new Error(`${hash} not mined in ${timeoutMs / 1e3} s`);
 };
-// a transaction from one of our own accounts (the funder or the test account): EIP-1559 at twice the base fee plus the node's tip
+// A public node answers from several machines, and one may be a block or two behind the one that gave a receipt: wait until the node's
+// height is two past the receipt's block before the next step reads or sends, and read a wallet again until it sees what it should.
+const settledPast = async (r) => {
+  for (let i = 0; i < 40 && BigInt(await rpc('eth_blockNumber', []).catch(() => '0x0')) < BigInt(r.blockNumber) + 2n; i++) await sleep(3000);
+  return r;
+};
+const syncUntil = async (w, ok, what) => {
+  for (let i = 0; ; i++) { await w.sync(); if (ok()) return; if (i >= 20) throw new Error(`the wallet never saw ${what}`); await sleep(4000); }
+};
+// a transaction from one of our own accounts (the funder or the test account): EIP-1559 at twice the base fee plus the node's tip. A node
+// behind the last block may not see the funds yet: asked again a few times.
 async function sendFrom(priv, to, data, value) {
+  for (let i = 0; ; i++) {
+    try { return await sendOnce(priv, to, data, value); } catch (e) { if (i >= 8 || !/insufficient funds/i.test(String(e?.message))) throw e; await sleep(5000); }
+  }
+}
+async function sendOnce(priv, to, data, value) {
   const from = addressOf(priv);
   const [nonce, block, tip, est] = await Promise.all([
     rpc('eth_getTransactionCount', [from, 'pending']), rpc('eth_getBlockByNumber', ['latest', false]), rpc('eth_maxPriorityFeePerGas', []),
@@ -73,7 +88,7 @@ async function sendFrom(priv, to, data, value) {
   const { raw, txHash } = signer.signEip1559(tx, priv);
   const sent = await rpc('eth_sendRawTransaction', [raw]);
   assert.equal(String(sent).toLowerCase(), txHash.toLowerCase());
-  return receipt(txHash);
+  return settledPast(await receipt(txHash));
 }
 const balance = async (a) => BigInt(await rpc('eth_getBalance', [a, 'latest']));
 
@@ -106,18 +121,16 @@ try {
   // 2. the test account shields 0.001 ETH into Alice's next numbered deposit (a public transaction of its own)
   const c = alice.shieldCall(ETH, SHIELD_UNITS, UNIT);
   step(`shield ${SHIELD_UNITS} units (0.001 ETH) to Alice's deposit ${c.deposit}`, await sendFrom(state.userKey, c.to, c.data, c.value));
-  await alice.sync();
-  assert.equal(alice.balance(ETH), a0 + SHIELD_UNITS);
+  await syncUntil(alice, () => alice.balance(ETH) === a0 + SHIELD_UNITS, 'the deposit');
 
   // 3. Alice sends Bob a private note through the relayer; the fee comes out of her notes
   let t0 = Date.now();
   const s1 = await alice.send({ to: bob.address, asset: ETH, units: SEND_UNITS });
   const st1 = await s1.settled({ everyMs: 3000, timeoutMs: 600e3 });
   assert.equal(st1.state, 'landed', JSON.stringify(st1));
-  step(`Alice sends Bob ${SEND_UNITS} units privately`, await receipt(st1.txHash), { feeUnits: String(s1.fee), proofAndRelayMs: Date.now() - t0 });
-  await alice.sync(); await bob.sync();
-  assert.equal(bob.balance(ETH), b0 + SEND_UNITS);
-  assert.equal(alice.balance(ETH), a0 + SHIELD_UNITS - SEND_UNITS - s1.fee);
+  step(`Alice sends Bob ${SEND_UNITS} units privately`, await settledPast(await receipt(st1.txHash)), { feeUnits: String(s1.fee), proofAndRelayMs: Date.now() - t0 });
+  await syncUntil(bob, () => bob.balance(ETH) === b0 + SEND_UNITS, 'the note Alice sent');
+  await syncUntil(alice, () => alice.balance(ETH) === a0 + SHIELD_UNITS - SEND_UNITS - s1.fee, 'her change');
 
   // 4. Bob withdraws to the funder's address (the testnet ETH goes back where it came from)
   const before = await balance(funder);
@@ -125,13 +138,15 @@ try {
   const s2 = await bob.withdraw({ recipient: funder, asset: ETH, units: WITHDRAW_UNITS });
   const st2 = await s2.settled({ everyMs: 3000, timeoutMs: 600e3 });
   assert.equal(st2.state, 'landed', JSON.stringify(st2));
-  step(`Bob withdraws ${WITHDRAW_UNITS} units to ${funder}`, await receipt(st2.txHash), { feeUnits: String(s2.fee), proofAndRelayMs: Date.now() - t0 });
+  step(`Bob withdraws ${WITHDRAW_UNITS} units to ${funder}`, await settledPast(await receipt(st2.txHash)), { feeUnits: String(s2.fee), proofAndRelayMs: Date.now() - t0 });
   assert.equal((await balance(funder)) - before, WITHDRAW_UNITS * UNIT);
-  await bob.sync();
-  assert.equal(bob.balance(ETH), b0 + SEND_UNITS - WITHDRAW_UNITS - s2.fee);
+  await syncUntil(bob, () => bob.balance(ETH) === b0 + SEND_UNITS - WITHDRAW_UNITS - s2.fee, 'his change');
 
-  const spent = relayerBefore - (await balance(R.relayer));
-  console.log(`end: Alice ${alice.balance(ETH)} units, Bob ${bob.balance(ETH)} units; the relayer spent ${spent} wei on gas and took ${s1.fee + s2.fee} units (${(s1.fee + s2.fee) * UNIT} wei)`);
+  // the relayer's gas, from the two receipts, against the fees the pool paid it
+  let gasWei = 0n;
+  for (const h of [st1.txHash, st2.txHash]) { const r = await rpc('eth_getTransactionReceipt', [h]); gasWei += BigInt(r.gasUsed) * BigInt(r.effectiveGasPrice); }
+  const net = (await balance(R.relayer)) - relayerBefore;
+  console.log(`end: Alice ${alice.balance(ETH)} units, Bob ${bob.balance(ETH)} units; the relayer paid ${gasWei} wei of gas, was paid ${(s1.fee + s2.fee) * UNIT} wei (${s1.fee + s2.fee} units), net ${net} wei`);
   console.log(JSON.stringify({ chainId: CHAIN, pool: D.contracts.pool, relayer: R.relayer, results }, null, 2));
 } finally {
   R.stop();

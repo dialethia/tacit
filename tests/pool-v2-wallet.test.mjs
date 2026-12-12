@@ -145,6 +145,27 @@ t('scan: a deposit past the gap is found only by the wider look', () => {
   assert.deepEqual(asked, [50_000n, 50_000n, 20_000n], 'a route that takes the wide step');
   n++;
 }
+// a node a block behind the one that gave the height (a public node answers from several machines): the scan keeps what it read, stops,
+// and the next sync goes on from there; any other error is still an error
+{
+  const P0 = '0x' + '11'.repeat(20);
+  let head = 10_999n;
+  const lagging = async (m, [f]) => {
+    if (BigInt(f.toBlock) > head) throw new Error(`block range extends beyond current head block: requested ${BigInt(f.toBlock)}, head ${head}`);
+    return [];
+  };
+  const r = await readLogs(lagging, P0, 1n, 12_000n);
+  assert.equal(r.upTo, 10_000n);
+  assert.equal((await readLogs(lagging, P0, 1n, 9_000n)).upTo, 9_000n);
+  const s = new Scanner(poolKeys(seedFromRoot(new Uint8Array(32).fill(3))), { fromBlock: 1n });
+  await s.sync(lagging, P0, 12_000n);
+  assert.equal(s.block, 10_000n);
+  head = 12_000n;
+  await s.sync(lagging, P0, 12_000n);
+  assert.equal(s.block, 12_000n);
+  await assert.rejects(readLogs(async () => { throw new Error('rate limited'); }, P0, 1n, 10n), /rate limited/);
+  n++;
+}
 
 t('inputs: one note if it covers, else the tightest pair', () => {
   const ns = [5n, 9n, 20n, 3n].map((v, i) => ({ v, nf: BigInt(i) }));

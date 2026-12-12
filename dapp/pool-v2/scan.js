@@ -33,12 +33,17 @@ export function makeRpc(url, fetchImpl) {
   };
 }
 
+// A public node answers from several machines, and the one asked for logs may be a block or two behind the one that gave the height.
+const HEAD_LAG = /beyond current head|exceeds? (the )?(current )?head|after last accepted|header not found|unknown block|block not found/i;
+
 /**
  * The pool's Shielded and Transacted logs in [from, to], in chain order, `step` blocks a read. A step wider than LOG_STEP that a route or node
- * will not take falls back to LOG_STEP for the rest of the scan.
+ * will not take falls back to LOG_STEP for the rest of the scan. A read the node refuses because it has not reached those blocks yet ends
+ * the scan early: `upTo` on the result is the last block read, from which the next scan goes on.
  */
 export async function readLogs(rpc, pool, from, to, step = LOG_STEP) {
   const out = [];
+  let upTo = BigInt(from) - 1n;
   step = BigInt(step);
   for (let a = BigInt(from); a <= BigInt(to);) {
     const b = a + step - 1n < BigInt(to) ? a + step - 1n : BigInt(to);
@@ -46,14 +51,16 @@ export async function readLogs(rpc, pool, from, to, step = LOG_STEP) {
     try {
       logs = await rpc('eth_getLogs', [{ address: pool, fromBlock: '0x' + a.toString(16), toBlock: '0x' + b.toString(16), topics: [[TOPIC.Shielded, TOPIC.Transacted]] }]);
     } catch (e) {
-      if (step <= LOG_STEP) throw e;
-      step = LOG_STEP;
-      continue;
+      if (step > LOG_STEP) { step = LOG_STEP; continue; }
+      if (HEAD_LAG.test(String(e?.message))) break;
+      throw e;
     }
     for (const l of logs) { const e = decodeLog(l); if (e) out.push(e); }
+    upTo = b;
     a = b + 1n;
   }
-  return out.sort((x, y) => (x.block === y.block ? Number(x.logIndex - y.logIndex) : x.block < y.block ? -1 : 1));
+  out.sort((x, y) => (x.block === y.block ? Number(x.logIndex - y.logIndex) : x.block < y.block ? -1 : 1));
+  return Object.assign(out, { upTo });
 }
 
 /** A wallet's view of one pool: the whole tree, its own notes, the next deposit number. */
@@ -115,8 +122,9 @@ export class Scanner {
   async sync(rpc, pool, to = null) {
     const head = to ?? BigInt(await rpc('eth_blockNumber'));
     if (head <= this.block) return this;
-    for (const e of await readLogs(rpc, pool, this.block + 1n, head, this.logStep)) this.apply(e);
-    this.block = head;
+    const logs = await readLogs(rpc, pool, this.block + 1n, head, this.logStep);
+    for (const e of logs) this.apply(e);
+    this.block = logs.upTo;
     return this;
   }
 
