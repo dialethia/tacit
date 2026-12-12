@@ -1,36 +1,45 @@
 import assert from 'node:assert/strict';
 import { settlementStillCurrent } from '../starfish-leader/settlement-state.mjs';
 import { calldata, hexOf } from '../starfish-leader/abi.mjs';
-const word=n=>'0x'+BigInt(n).toString(16).padStart(64,'0');
-const heightSelector=hexOf(calldata('TacitBlocksV2','height',[]));
-const stateSelector=hexOf(calldata('TacitBlocksV2','state',[]));
-const cases=[
-  [4,4,true], [3,3,true], [4,44,true], [5,5,false], [6,6,false], [5,4,true],
-];
-for(const [h,s,expected] of cases){
-  const requests=[];
-  const rpc={urls:['primary','secondary'],ask:async(u,m,p)=>{
-    requests.push({u,m,p});
-    if(m==='eth_blockNumber')return '0x64';
-    assert.equal(p[1],'0x64');
-    assert.equal(p[0].to,'chain');
-    if(p[0].data===heightSelector)return word(h);
-    assert.equal(p[0].data,stateSelector);return word(s);
-  }};
-  assert.equal(await settlementStillCurrent(rpc,'chain',5,word(4)),expected);
-  assert.equal(requests.length,3);
-  assert.ok(requests.every(x=>x.u==='primary'));
+
+const word = n => '0x' + BigInt(n).toString(16).padStart(64, '0');
+const selector = name => hexOf(calldata('TacitBlocksV2', name, []));
+const parent = word(0xab);
+function check(overrides, calls = []) {
+  const replies = { head: '0x64', state: word(5), height: word(5), ...overrides };
+  const rpc = {
+    urls: ['primary', 'secondary'],
+    async ask(url, method, params) {
+      assert.equal(url, 'primary');
+      let field = 'head';
+      if (method === 'eth_blockNumber') {
+        assert.deepEqual(params, []);
+      } else {
+        assert.equal(method, 'eth_call');
+        field = params[0].data === selector('state') ? 'state' : 'height';
+        assert.deepEqual(params, [{ to: 'chain', data: selector(field) }, '0x64']);
+      }
+      calls.push(field);
+      if (replies[field] instanceof Error) throw replies[field];
+      return replies[field];
+    },
+  };
+  return settlementStillCurrent(rpc, 'chain', 5, parent);
 }
-for(const bad of [null,undefined,'0x','0x01','junk',{},false]){
- const rpc={urls:['primary'],ask:async(u,m,p)=>m==='eth_blockNumber'?'0x64':
-   p[0].data===heightSelector?word(5):bad};
- await assert.rejects(()=>settlementStillCurrent(rpc,'chain',5,word(4)));
+
+for (const state of [parent, parent.replace('ab', 'AB'), word(3)]) {
+  for (const height of [3, 4, 5, 6]) {
+    const calls = [];
+    const same = state.toLowerCase() === parent;
+    assert.equal(await check({ height: word(height), state }, calls), same || height < 5);
+    assert.deepEqual(calls, same ? ['head', 'state'] : ['head', 'state', 'height']);
+  }
 }
-for(const failed of ['eth_blockNumber',heightSelector,stateSelector]){
- const rpc={urls:['primary'],ask:async(u,m,p)=>{
-   if(m===failed||p[0]?.data===failed)throw Error('offline');
-   return m==='eth_blockNumber'?'0x64':word(5);
- }};
- await assert.rejects(()=>settlementStillCurrent(rpc,'chain',5,word(4)),/offline/);
+for (const field of ['head', 'state', 'height']) {
+  await assert.rejects(check({ [field]: Error('offline') }), /offline/);
+  for (const bad of [null, undefined, '0x', '0x01', 'junk', {}, false, [field === 'head' ? '0x64' : word(5)]]) {
+    await assert.rejects(check({ [field]: bad }), new RegExp('invalid settlement ' + field));
+  }
 }
-console.log('settlement state: 6 decisions, 7 malformed responses, 3 read failures passed');
+await assert.rejects(check({ height: word(1n << 64n) }), /invalid settlement height/);
+console.log('settlement state: 12 decisions, 25 malformed responses, 3 read failures passed');
