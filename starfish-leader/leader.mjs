@@ -839,10 +839,15 @@ async function landHeld() {
       try {
         await zirenLand({
           command: ZIREN_LAND, proof: proofs[0], publicValues: pv, verifier: zirenVerifier, dir: PROVE_DIR, height, timeoutMs: ZIREN_LAND_MS, env: PROVER_ENV,
-          builtin: () => settle({ rpc, send: sendNow, from: me, verifier: zirenVerifier, calls: h.calls, log, verified, progress: h.progress, onProgress: () => keepHeld(h) }),
+          // (before each call is paid for the block must still be the next one: the verifier does not know the chain, so its calls go on succeeding for a
+          // block another leader landed in front of this one)
+          builtin: () => settle({ rpc, send: sendNow, from: me, verifier: zirenVerifier, calls: h.calls, log, verified, progress: h.progress, onProgress: () => keepHeld(h), stillOnTop: async () => (await one('state')) === wordOf(pv, 0) }),
           verified,
         });
-      } catch (e) { heldFailed(h, 'settlement', e); throw e; }
+      } catch (e) {
+        if (e?.stale) { log({ stale: height, waiting: 'another block landed while its settlement was being paid for', settled: h.progress.mined, of: h.calls?.length ?? null }); return letGo(); }
+        heldFailed(h, 'settlement', e); throw e;
+      }
     }
     // every leg not dropped must accept, as `land` will ask it
     await legsAccept(pv, landProofs, height);
