@@ -200,6 +200,29 @@ contract SwapEscrowTest is Test {
         escrow.claim(11, s, SECRET, _claimMemo());
     }
 
+    /// ETH -> BTC, the user locking first (dapp/pool-v2/exits.js): the locker (alice) holds t, the claim side is the provider
+    /// (bob). Nothing here assumes who holds t: a long deadline is taken, the refund still waits for it, and t in the locker's
+    /// own hands only pays the provider's bound note.
+    function test_ethFirstLockerHoldingTOnlyPaysTheProvider() public {
+        SwapEscrow.Terms memory s = _terms();
+        s.deadline = uint64(block.timestamp + 102_600); // ETH_FIRST_MIN_SECS
+        ShieldedPoolV2.Transaction memory t = _tx(11, s);
+        vm.prank(alice);
+        bytes32 id = escrow.lock(t);
+        vm.warp(s.deadline);
+        vm.prank(alice);
+        vm.expectRevert(SwapEscrow.TooSoon.selector);
+        escrow.refund(11, s, "");
+        vm.expectEmit(address(pool));
+        emit ShieldedPoolV2.Shielded(ETH, address(escrow), hasher.h3(3, ETH, UNITS, 101), 2, UNITS, 101, _claimMemo());
+        vm.prank(alice);
+        escrow.claim(11, s, SECRET, _claimMemo());
+        assertEq(uint8(escrow.stateOf(id)), uint8(SwapEscrow.State.Done));
+        vm.warp(s.deadline + 1);
+        vm.expectRevert(SwapEscrow.NotLocked.selector);
+        escrow.refund(11, s, "");
+    }
+
     function test_claimAfterTheDeadlineIsRefused() public {
         (SwapEscrow.Terms memory s,) = _lock(11);
         vm.warp(s.deadline + 1);

@@ -23,9 +23,13 @@ import {ShieldedPoolV2} from "./ShieldedPoolV2.sol";
 ///         both legs. So a shield that fails (a full cap, a wrong memo, too little gas) leaves the funds owed to that
 ///         side: `settle` (anyone) shields them later, or that side's fallback address takes them with `withdraw`.
 ///
-///         Protocol (the escrow cannot check it): the party who knows t locks the Bitcoin leg first, with the longer
-///         timelock; the other side checks it and then locks this leg with a `deadline` well before that timelock ends,
-///         so that after a claim there is time to spend the Bitcoin output. Never reveal t after `deadline`.
+///         Protocol (the escrow cannot check it), in either order; the leg locked first always has the longer timelock.
+///         BTC -> ETH: the party who knows t locks the Bitcoin leg first; the other side checks it and then locks this leg
+///         with a `deadline` well before that timelock ends, so that after a claim there is time to spend the Bitcoin
+///         output. Never reveal t after `deadline`.
+///         ETH -> BTC: the party who knows t locks this leg first, with the longer `deadline`; the other side locks the
+///         Bitcoin leg with a refund mined well before it, so that a Bitcoin claim, which publishes t, leaves time to claim
+///         here. The wallet's inequalities for both orders: dapp/pool-v2/exits.js.
 contract SwapEscrow {
     using SafeTransferLib for address;
 

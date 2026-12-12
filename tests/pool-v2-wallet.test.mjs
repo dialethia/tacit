@@ -8,7 +8,10 @@ import { seal, open, prf, prf64, scalar, rhoOf, MEMO_LEN } from '../dapp/pool-v2
 import { poolKeys, seedFromRoot, decodeAddress, matchesShort, ADDRESS_LEN } from '../dapp/pool-v2/keys.js';
 import { Scanner, GAP, WIDE_GAP, LOG_STEP, readLogs } from '../dapp/pool-v2/scan.js';
 import { pickInputs } from '../dapp/pool-v2/spend.js';
-import { escrowLockExit, claimAllowed, pointAddress, MIN_CLAIM_SECS, CLAIM_SLACK_SECS } from '../dapp/pool-v2/exits.js';
+import {
+  escrowLockExit, claimAllowed, pointAddress, MIN_CLAIM_SECS, CLAIM_SLACK_SECS, MIN_CSV, SLOW_BLOCK_SECS, LOCK_WITHIN_BLOCKS,
+  ETH_FIRST_ANSWER_SECS, ETH_FIRST_MIN_SECS, ETH_FIRST_MAX_SECS, ethFirstLockExit, btcLockReasons, claimSignReasons, btcClaimReasons, btcClaimAllowed, btcRefundMinableBy,
+} from '../dapp/pool-v2/exits.js';
 import { encodeTx, exitData, TOPIC, decodeLog } from '../dapp/pool-v2/abi.js';
 import { innerOf, leafOf, R } from '../dapp/pool-v2/model.js';
 
@@ -178,6 +181,81 @@ t('escrow: the wallet locks only inside the window', () => {
 });
 t('escrow: the adaptor address is the Ethereum address of t·G', () => {
   assert.equal(pointAddress(G.toRawBytes(true)).toLowerCase(), '0x7e5f4552091a69125d5dfcb7b8c2659029395bdf'); // t = 1
+});
+
+// ETH -> BTC with the user locking first: claim side = the provider (claim* of base), refund side = the user (refund* of base)
+const expect = { asset: base.asset, units: base.units, T, claimInner: base.claimInner, claimMemoHash: base.claimMemoHash, claimFallback: base.claimFallback };
+const D = now + ETH_FIRST_MIN_SECS;
+const ethLock = ethFirstLockExit({ ...base, deadline: D, nowSecs: now });
+const tip0 = 900_000;
+t('escrow, ETH first: the user locks only with the longer deadline, and not for ever', () => {
+  assert.equal(ETH_FIRST_MIN_SECS, 3600 + 75 * 1200 + 7200 + 1800);
+  assert.equal(ethLock.exitData.length, 352);
+  assert.equal(ethLock.terms.adaptor, pointAddress(T));
+  assert.equal(ethLock.terms.claimInner, base.claimInner);
+  assert.throws(() => ethFirstLockExit({ ...base, deadline: D - 1, nowSecs: now }), /too little time to lock sats/);
+  ethFirstLockExit({ ...base, deadline: now + ETH_FIRST_MAX_SECS, nowSecs: now });
+  assert.throws(() => ethFirstLockExit({ ...base, deadline: now + ETH_FIRST_MAX_SECS + 1, nowSecs: now }), /too long/);
+  // the two orders' windows do not meet: a BTC -> ETH lock against a 144-block refund must end hours before this one may
+  assert.throws(() => escrowLockExit({ ...base, deadline: D, btc, nowSecs: now }), /refunded too soon/);
+});
+t('escrow, ETH first: the provider locks sats only against the agreed lock, with room before the deadline', () => {
+  const at = now + ETH_FIRST_ANSWER_SECS;
+  const ask = (o = {}) => btcLockReasons({ terms: ethLock.terms, expect, eth: { locked: true, confs: 1 }, csvBlocks: MIN_CSV, tipHeight: tip0, nowSecs: at, ...o }).join('; ');
+  assert.equal(ask(), ''); // exactly at the edge: (3 + 72) · 1,200 + 7,200 + 1,800 = D - at
+  assert.match(ask({ nowSecs: at + 1 }), /too close to the ETH deadline/);
+  assert.match(ask({ csvBlocks: MIN_CSV + 1 }), /too close to the ETH deadline/); // a longer refund timelock needs a later deadline
+  assert.match(ask({ csvBlocks: MIN_CSV - 1 }), /under 72 blocks/);
+  assert.match(ask({ eth: { locked: true, confs: 0 } }), /not confirmed/);
+  assert.match(ask({ eth: { locked: false, confs: 9 } }), /not open/);
+  assert.match(ask({ eth: undefined }), /not open/);
+  // a lock whose claim side is not the provider's, or to another point, is never answered
+  assert.match(ask({ expect: { ...expect, claimInner: base.refundInner } }), /terms differ: claimInner/);
+  assert.match(ask({ expect: { ...expect, claimFallback: base.refundFallback } }), /terms differ: claimFallback/);
+  assert.match(ask({ expect: { ...expect, claimMemoHash: '0x' + '00'.repeat(32) } }), /terms differ: claimMemoHash/);
+  assert.match(ask({ expect: { ...expect, T: G.multiply(tPriv + 1n).toRawBytes(true) } }), /terms differ: adaptor/);
+  assert.match(ask({ expect: { ...expect, units: base.units + 1n } }), /terms differ: units/);
+  assert.match(ask({ expect: { ...expect, asset: 5n } }), /terms differ: asset/);
+});
+t('escrow, ETH first: the provider signs its half only with its lock\'s real height and a final ETH lock', () => {
+  const h = tip0 + 1;
+  const edge = D - (MIN_CSV * SLOW_BLOCK_SECS + CLAIM_SLACK_SECS + MIN_CLAIM_SECS); // the last second it may sign
+  const sign = (o = {}) => claimSignReasons({ terms: ethLock.terms, expect, eth: { locked: true, finalized: true }, btc: { lockHeight: h, tipHeight: h, csvBlocks: MIN_CSV, confs: 1 }, nowSecs: edge, ...o }).join('; ');
+  assert.equal(sign(), '');
+  // a lock mined later than step 2 allowed for (3 slow blocks after the answer) is never signed for: both sides refund, t stays secret
+  assert.equal(edge, now + ETH_FIRST_ANSWER_SECS + LOCK_WITHIN_BLOCKS * SLOW_BLOCK_SECS);
+  assert.match(sign({ nowSecs: edge + 1 }), /too close to the ETH deadline/);
+  // blocks since the lock count against the window: one block more is one slow block less
+  assert.equal(sign({ btc: { lockHeight: h, tipHeight: h + 1, csvBlocks: MIN_CSV, confs: 2 }, nowSecs: edge + SLOW_BLOCK_SECS }), '');
+  assert.match(sign({ eth: { locked: true, finalized: false } }), /not final/);
+  assert.match(sign({ eth: { locked: false, finalized: true } }), /not open/);
+  assert.match(sign({ btc: { lockHeight: h, tipHeight: h, csvBlocks: MIN_CSV, confs: 0 } }), /Bitcoin lock is not confirmed/);
+  assert.match(sign({ expect: { ...expect, claimInner: base.refundInner } }), /terms differ/);
+});
+t('escrow, ETH first: the user claims sats only while its claim beats the refund and leaves the provider its margin', () => {
+  const h = tip0 + 1;
+  const lock = { lockHeight: h, csvBlocks: MIN_CSV, confs: 1 };
+  // refund opens no earlier than now + (h + 72 - 1 - tip) · 300 s: the claim needs 7,200 s of that, so tip <= h + 47
+  const far = D - 50_000;
+  assert.deepEqual(btcClaimReasons({ deadline: D, btc: { ...lock, tipHeight: h + 47 }, nowSecs: far }), []);
+  assert.match(btcClaimReasons({ deadline: D, btc: { ...lock, tipHeight: h + 48 }, nowSecs: far }).join(), /refund could be mined before this claim/);
+  // the provider needs m_slack to see the claim mined and m_claim to land its own claim on Ethereum
+  assert.ok(btcClaimAllowed({ deadline: D, btc: { ...lock, tipHeight: h }, nowSecs: D - CLAIM_SLACK_SECS - MIN_CLAIM_SECS }));
+  assert.match(btcClaimReasons({ deadline: D, btc: { ...lock, tipHeight: h }, nowSecs: D - CLAIM_SLACK_SECS - MIN_CLAIM_SECS + 1 }).join(), /too close to the ETH deadline/);
+  assert.match(btcClaimReasons({ deadline: D, btc: { ...lock, tipHeight: h, confs: 0 }, nowSecs: far }).join(), /not confirmed/);
+  assert.ok(!btcClaimAllowed({ deadline: D, btc: undefined, nowSecs: far }));
+});
+t('escrow, ETH first: one timeline passes every step, and a walk-away costs the griefer the longer wait', () => {
+  // step 1 at now; step 2 an hour later; the lock mined 10 min after that; step 2b and step 3 10 min apart
+  const t2 = now + ETH_FIRST_ANSWER_SECS, h = tip0 + 1, t2b = t2 + 600, t3 = t2b + 600;
+  assert.deepEqual(btcLockReasons({ terms: ethLock.terms, expect, eth: { locked: true, confs: 3 }, csvBlocks: MIN_CSV, tipHeight: tip0, nowSecs: t2 }), []);
+  const btcLock = { lockHeight: h, csvBlocks: MIN_CSV, tipHeight: h, confs: 1 };
+  assert.deepEqual(claimSignReasons({ terms: ethLock.terms, expect, eth: { locked: true, finalized: true }, btc: btcLock, nowSecs: t2b }), []);
+  assert.deepEqual(btcClaimReasons({ deadline: D, btc: { ...btcLock, tipHeight: h + 1, confs: 2 }, nowSecs: t3 }), []);
+  // the user walks away: the provider's sats are back (its refund mined) by R_slow + m_slack, at least m_claim before the user's
+  // own ETH can come back at D, so the griefer waits longest; and a claim sent at the last moment still leaves the provider m_claim
+  const refundMined = btcRefundMinableBy({ lockHeight: h, csvBlocks: MIN_CSV, tipHeight: h, nowSecs: t2b }) + CLAIM_SLACK_SECS;
+  assert.ok(refundMined + MIN_CLAIM_SECS <= D);
 });
 
 // ── ABI ──
