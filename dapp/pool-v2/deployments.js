@@ -1,11 +1,12 @@
-// Pool v2's deployments, by chain id. contracts/poolv2/script/DeployPoolV2.s.sol prints the addresses; an entry is added here once a deploy is
-// on chain and read back. Who reads it:
+// Pool v2's deployments, by chain id. contracts/poolv2/script/DeployPoolV2.s.sol deploys; an entry is added here once a deploy is on chain
+// and read back (tools/pool-v2/deployment-entry.mjs checks a broadcast record against the chain and prints the facts). Who reads it:
 //   - the card (card.js poolV2Config): the entry for POOL_V2_CHAIN when the page passes no config of its own;
 //   - the relayer's sender (fulfiller/pool-v2-relay.mjs): POOL_V2_RELAY_CONTRACTS is `contracts` of the chain it sends on;
 //   - the keeper's chain reads (worker-relay, EVM_POOL_POOLV2_ADDRS_<chainId>): `contracts.pool`, so a scan may read in wide steps.
 //
 // An entry:
 //   chainId, deployBlock          the pool's first block (the scan starts there)
+//   saltTag, deployer, praxis     the CREATE3 salt tag and deployer the addresses come from; the PraxisPool the adapter serves
 //   contracts                     { pool, hasher, verifier, escrow, swapRouter, boxes, adapter, v2Router } (null where none)
 //   verifier                      'dev' (TransactVerifierDEV: its toxic waste is known, so its proofs prove nothing; test networks only) or
 //                                 'ceremony' (the phase-2 key, section 10 of the design)
@@ -13,7 +14,19 @@
 //   api                           the relay API (/pool-v2/relay/*, on the private route)
 //   wasm, wasmSha256, zkey, zkeySha256   the circuit and its proving key; the card checks the bytes against the sha256 before proving
 //   logStep                       blocks per log read when the keeper carries pool v2's wider scan (evm-pool-keeper-rpc.js), else omitted
-export const POOL_V2_DEPLOYMENTS = Object.freeze({});
+export const POOL_V2_DEPLOYMENTS = Object.freeze({
+  // Sepolia preview (DEV verifier, salt tag dev1; the ceremony deploy keeps tag v1). Read back from the broadcast record by
+  // tools/pool-v2/deployment-entry.mjs: caps 1000000000 ETH units and 50000000 txBTC units (txBTC = 0x595a87f1d67b0399dc5e11d8e1e6f16e53a620db).
+  11155111: Object.freeze({
+    chainId: 11155111, deployBlock: 12322903, verifier: 'dev', saltTag: 'dev1', deployer: '0x6967e9196cFEdA6502d0910b66c528922411304F', praxis: '0xcdcc309831cEFBF3C0Cb91D18012f35432d503F2',
+    contracts: Object.freeze({
+      pool: '0x623BE6126A8AaCDF0A2910dF149dA45350219C08', hasher: '0x3416A6a747a7Fb4C33bf27b05D10820D22A3fa44', verifier: '0xd82C2Dc18827a6D10d59CAD83beC88fa6b7807cd', escrow: '0x46F90568a267B5588026C1A0Add31D36af1BdcB3',
+      swapRouter: '0x5A3085D3e74a198447bABaa507A8196511d75126', boxes: '0x63429882Ca2ba28F7BdA9D8535Da4117a7829e42', adapter: '0x90968aeBd4cda4EA2e2dCE7f1a78489129ED70eB', v2Router: null,
+    }),
+    rpc: 'https://ethereum-sepolia-rpc.publicnode.com', keeper: null, api: 'https://api.tacit.finance',
+    wasm: null, wasmSha256: null, zkey: null, zkeySha256: null,
+  }),
+});
 
 // The chain the card shows when nothing else is configured: Sepolia while pool v2 is a preview.
 export const POOL_V2_CHAIN = 11155111;
