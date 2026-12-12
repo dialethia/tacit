@@ -48,18 +48,6 @@ contract Poseidon2Hasher {
     {
         if (left >= R || right >= R) revert NotField();
         if (index & 1 != 0 || index >= 2 ** DEPTH - 1) revert BadIndex();
-        uint256[33] memory z = Poseidon2BLS.zeros();
-        uint256 cur = Poseidon2BLS.h2(0, left, right);
-        for (uint256 level = 1; level < DEPTH; ++level) {
-            nodes[level - 1] = cur;
-            if ((index >> level) & 1 == 0) {
-                cur = Poseidon2BLS.h2(0, cur, z[level]);
-            } else {
-                uint256 sib = frontier[level - 1];
-                if (sib >= R) revert NotField();
-                cur = Poseidon2BLS.h2(0, sib, cur);
-            }
-        }
-        root = cur;
+        root = Poseidon2BLS.climb(left, right, index, frontier, nodes, NotField.selector);
     }
 }

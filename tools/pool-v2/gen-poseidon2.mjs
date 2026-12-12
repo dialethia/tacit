@@ -128,10 +128,11 @@ for (let i = 0; i < 32; i++) ZEROS.push(jsH2(TAG.NODE, ZEROS[i], ZEROS[i]));
     `sum := addmod(addmod(s0, s1, ${P}), s2, ${P})`,
     `s0 := addmod(s0, sum, ${P})`, `s1 := addmod(s1, sum, ${P})`, `s2 := addmod(addmod(s2, s2, ${P}), sum, ${P})`,
   ];
-  // t = 4 external: the reference's matmul_m4.
+  // t = 4 external: the reference's matmul_m4. Every s_i is < R here; t0 and t1 stay unreduced (< 2R, no overflow
+  // since R < 2^255) because they only feed addmod and mulmod, which reduce exactly.
   const ext4 = () => [
-    `let t0 := addmod(s0, s1, ${P})`,
-    `let t1 := addmod(s2, s3, ${P})`,
+    `let t0 := add(s0, s1)`,
+    `let t1 := add(s2, s3)`,
     `let t2 := addmod(addmod(s1, s1, ${P}), t1, ${P})`,
     `let t3 := addmod(addmod(s3, s3, ${P}), t0, ${P})`,
     `let t4 := addmod(mulmod(t1, 4, ${P}), t3, ${P})`,
@@ -139,8 +140,8 @@ for (let i = 0; i < 32; i++) ZEROS.push(jsH2(TAG.NODE, ZEROS[i], ZEROS[i]));
     `s0 := addmod(t3, t5, ${P})`, `s1 := t5`, `s2 := addmod(t2, t4, ${P})`, `s3 := t4`,
   ];
   const int4 = () => [
-    `sum := addmod(addmod(addmod(s0, s1, ${P}), s2, ${P}), s3, ${P})`,
-    ...[0, 1, 2, 3].map((i) => `s${i} := addmod(mulmod(s${i}, ${hex(I4.diag[i])}, ${P}), sum, ${P})`),
+    `sum := addmod(add(s0, s1), add(s2, s3), ${P})`, // each pair < 2R, and addmod reduces the full sum exactly
+    ...[0, 1, 2, 3].map((i) => `s${i} := addmod(mulmod(s${i}, d${i}, ${P}), sum, ${P})`),
   ];
   function perm(inst, ext, intl) {
     const t = inst.t, out = [];
@@ -172,6 +173,9 @@ for (let i = 0; i < 32; i++) ZEROS.push(jsH2(TAG.NODE, ZEROS[i], ZEROS[i]));
   // t = 3 is the hot path (every tree level), so it is written with lazy reduction instead: s1 and s2 stay reduced
   // (< R), s0 may be < 2R between rounds (R < 2^255, so a sum of two reduced values cannot overflow), and every
   // value is reduced by an addmod or mulmod before it could exceed that. The vector tests check it like the rest.
+  // Measured (12-12, forge, per hash inline): this form 11,572 gas; the earlier form with four block locals per
+  // partial round 11,628; other orderings 11,684-12,019. The compiler's stack schedule, not the arithmetic, sets the
+  // cost: about 162 gas per partial round, of which 68 is the ADDMOD/MULMOD/ADD/PUSH32 floor.
   function perm3Lazy() {
     const out = ['{', 'let sum := addmod(addmod(s0, s1, p), s2, p)', 's0 := addmod(s0, sum, p)',
       's1 := addmod(s1, sum, p)', 's2 := addmod(s2, sum, p)', '}'];
@@ -185,10 +189,9 @@ for (let i = 0; i < 32; i++) ZEROS.push(jsH2(TAG.NODE, ZEROS[i], ZEROS[i]));
           'let sum := addmod(add(x0, x1), x2, p)', 's0 := add(x0, sum)', 's1 := addmod(x1, sum, p)',
           's2 := addmod(x2, sum, p)', '}');
       } else {
-        out.push('{',
-          `let u0 := addmod(s0, ${c[0]}, p)`, 'let u02 := mulmod(u0, u0, p)', 'let x := mulmod(mulmod(u02, u02, p), u0, p)',
-          'let sum := addmod(add(x, s1), s2, p)', 's0 := add(x, sum)', 's1 := addmod(s1, sum, p)',
-          's2 := addmod(add(s2, s2), sum, p)', '}');
+        // One local: u is the S-box input, then the internal layer's sum; s0 holds u^2, then x = u^5.
+        out.push('{', `let u := addmod(s0, ${c[0]}, p)`, 's0 := mulmod(u, u, p)', 's0 := mulmod(mulmod(s0, s0, p), u, p)',
+          'u := addmod(add(s0, s1), s2, p)', 's1 := addmod(s1, u, p)', 's2 := addmod(add(s2, s2), u, p)', 's0 := add(s0, u)', '}');
       }
     }
     out.push('s0 := mod(s0, p)');
@@ -196,6 +199,11 @@ for (let i = 0; i < 32; i++) ZEROS.push(jsH2(TAG.NODE, ZEROS[i], ZEROS[i]));
   }
   void p3;
   const body3 = perm3Lazy();
+  // A tree node has s2 = 0 (tag NODE): its first external layer is s0 + sum, s1 + sum, sum with sum = s0 + s1.
+  const first3 = ['{', 'let sum := addmod(addmod(s0, s1, p), s2, p)', 's0 := addmod(s0, sum, p)',
+    's1 := addmod(s1, sum, p)', 's2 := addmod(s2, sum, p)', '}'];
+  if (body3.slice(0, first3.length).join() !== first3.join()) throw new Error('perm3Lazy: first layer moved');
+  const body3Node = ['s2 := addmod(s0, s1, p)', 's0 := addmod(s0, s2, p)', 's1 := addmod(s1, s2, p)', ...body3.slice(first3.length)];
   const body4 = fixFirst(p4, ext4().length);
   const sol = `// SPDX-License-Identifier: MIT
 pragma solidity 0.8.39;
@@ -230,6 +238,10 @@ ${indent(body3, 12)}
             let s2 := c
             let s3 := tag
             let sum := 0
+            let d0 := ${hex(I4.diag[0])}
+            let d1 := ${hex(I4.diag[1])}
+            let d2 := ${hex(I4.diag[2])}
+            let d3 := ${hex(I4.diag[3])}
 ${indent(body4, 12)}
             out := s0
         }
@@ -239,6 +251,53 @@ ${indent(body4, 12)}
     function zeros() internal pure returns (uint256[33] memory z) {
         assembly ("memory-safe") {
 ${ZEROS.map((v, i) => `            mstore(add(z, ${i * 32}), ${hex(v)})`).join('\n')}
+        }
+    }
+
+    /// Hashes the pair (left, right), placed at leaves index and index + 1 of a depth-32 tree, up to the root, in one
+    /// assembly block: one inline copy of the node hash (first layer specialised for s2 = 0), the empty-subtree roots
+    /// as constants in code, no bounds checks.
+    /// frontier[l - 1] is the stored left sibling at level l, read only where bit l of index is 1; nodes[l - 1] gets
+    /// the path's node at level l (1..31). Callers check left, right < R, index even and below 2^32 - 1.
+    /// A frontier entry >= R reverts with the selector notField.
+    function climb(uint256 left, uint256 right, uint256 index, uint256[31] calldata frontier, uint256[31] memory nodes, bytes4 notField)
+        internal
+        pure
+        returns (uint256 root)
+    {
+        assembly ("memory-safe") {
+            // Empty-subtree roots z[1..31] as a table past the free memory pointer (scratch, not allocated).
+            let zt := mload(0x40)
+${ZEROS.slice(1, 32).map((v, i) => `            mstore(add(zt, ${(i + 1) * 32}), ${hex(v)})`).join('\n')}
+            // One copy of the node hash, inline in the loop: level 0 hashes (left, right), level l the path's
+            // node at l with its sibling.
+            let cur := 0
+            let s0 := left
+            let s1 := right
+            for { let l := 0 } 1 {} {
+                {
+                    let p := ${hex(R)}
+                    let s2 := 0
+${indent(body3Node, 20)}
+                }
+                cur := s0
+                l := add(l, 1)
+                if eq(l, 32) { break }
+                mstore(add(nodes, shl(5, sub(l, 1))), cur)
+                switch and(shr(l, index), 1)
+                case 0 {
+                    s1 := mload(add(zt, shl(5, l)))
+                }
+                default {
+                    s1 := cur
+                    s0 := calldataload(add(frontier, shl(5, sub(l, 1))))
+                    if iszero(lt(s0, ${hex(R)})) {
+                        mstore(0, notField)
+                        revert(0, 4)
+                    }
+                }
+            }
+            root := cur
         }
     }
 
@@ -269,6 +328,10 @@ ${indent(body3, 12)}
             let s2 := c
             let s3 := d
             let sum := 0
+            let d0 := ${hex(I4.diag[0])}
+            let d1 := ${hex(I4.diag[1])}
+            let d2 := ${hex(I4.diag[2])}
+            let d3 := ${hex(I4.diag[3])}
 ${indent(body4, 12)}
             o0 := s0
             o1 := s1
