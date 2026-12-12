@@ -1945,7 +1945,7 @@ else addEventListener('load', () => (window.requestIdleCallback || setTimeout)(v
 if (document.readyState === 'complete') (window.requestIdleCallback || setTimeout)(sheetsWarm);
 else addEventListener('load', () => (window.requestIdleCallback || setTimeout)(sheetsWarm), { once: true });
 
-const evm = makeEvmWallet({ secp, sha256, keccak256: keccak_256, bytesToHex, hexToBytes, prfBytesToScalar, netName: 'mainnet' });
+const evm = makeEvmWallet({ secp, sha256, hmac, keccak256: keccak_256, bytesToHex, hexToBytes, prfBytesToScalar, netName: 'mainnet' });
 const walletConnect = announceWalletConnect({
   projectId: WC_PROJECT_ID,
   chains: DEVICE_CHAINS.map((c) => c.chainId),
@@ -1966,6 +1966,7 @@ document.addEventListener('click', (e) => {
   S.provider = null; rerender('wallet');
 });
 const S = { address: null, wallet: null, provider: null, key: null, acct: null, pay: null };
+const PV2 = { remount: null }; // the pool v2 card, mounted again when the sign-in changes
 const SWC = { el: null, card: null, p: null, ask: null, url: false, keyw: new Set() };
 const PQK = { pub: null, p: null, v: null };
 const pqReady = () => {
@@ -2051,7 +2052,7 @@ const loadUnified = lazy(async () => { const [u, l] = await Promise.all([import(
 const pqLaneOf = (privHex) => { const v = PQK.v; return v && v.pq.write !== false && PQK.pub === pubOf(privHex) ? v.pq.hash : null; };
 const addressFor = (privHex) => { try { if (UNI) return UNI.unifiedAddress(privHex, chainLaneOf(privHex), pqLaneOf(privHex)).address; } catch {} return tacitAddress(privHex); };
 const rememberKey = (key) => {
-  const { priv, tacit, ...pub } = key;
+  const { priv, tacit, v2Root, ...pub } = key;
   try { if (key.mode === 'key') localStorage.removeItem(LITE_ID); else localStorage.setItem(LITE_ID, JSON.stringify(tacit ? { ...pub, tacit } : pub)); } catch {}
   if (key.mode !== 'key' && tacit) { const m = store.get(ADDR_SEEN) || {}; delete m[key.pubHex]; store.set(ADDR_SEEN, Object.fromEntries([...Object.entries(m), [key.pubHex, tacit]].slice(-8))); }
 };
@@ -2062,10 +2063,12 @@ function setKey(k, { quiet = false } = {}) {
   if (pubOf(k.priv) !== pubHex) throw new Error('That wallet opened a different key than expected. Nothing was changed.');
   const key = S.key = { ...k, pubHex, tacit: UNI ? addressFor(k.priv) : null };
   rememberKey(key);
-  tabKeyWrite({ ...k, pubHex });
+  const { v2Root: _v2Root, ...tabKey } = k;
+  tabKeyWrite({ ...tabKey, pubHex });
   S.pay = store.get(PAY)?.[pubHex] || null;
   syncAccount(); resetPrivate(); paintWallet(); refreshAll();
   SWC.card?.walletChanged();
+  PV2.remount?.();
   setTimeout(() => { try { if (HX.chainWant) chainWantGo(); } catch { } }, 0);
   for (const w of [...SWC.keyw]) w.ok();
   setTimeout(() => brTick(true), 4000);
@@ -2348,6 +2351,12 @@ const TS = makeTacitSession({ url: TACIT_URL, key: () => S.key, secp, bytesToHex
 const loadTacit = TS.load, tacitTurn = TS.turn, withKey = TS.withKey, dropTacitKey = TS.drop, tPriv = TS.tPriv;
 const mainnetBtc = (a) => { if (!/^(bc1|[13])/i.test(String(a || ''))) throw new Error('Your Bitcoin wallet is on a test network. Switch it to mainnet.'); };
 
+// The v2 root, as starfish-spec takes it (one sign-in serves Starfish V2 and pool v2; dapp/pool-v2/root.js says where each sign-in's comes from).
+// A passkey gives it at the same touch as its sign-in (the second PRF output): it rides along only while pool v2 is on in this browser, so with
+// it off a sign-in keeps exactly the key it always had. An Ethereum wallet gives it only when the v2 wallet is opened (v2Resign), never at
+// sign-in. It is never saved: rememberKey and setKey keep it out of both stores.
+const poolV2Enabled = () => { try { return new URLSearchParams(location.search).get('poolv2') === '1' || localStorage.getItem('tacit-pool-v2') === '1'; } catch { return false; } }; // as /pool-v2/card.js
+const v2Of = (root) => (root && poolV2Enabled() ? { v2Root: root } : {});
 const stopped = (signal) => { if (signal?.aborted) throw Object.assign(new Error('Cancelled in your wallet.'), { code: 4001, unlockCancelled: true }); };
 const open = {
   async eth(k, { wc = false, uuid, signal } = {}) {
@@ -2367,7 +2376,7 @@ const open = {
     m[label] = { credentialId: r.credentialId, pubkey: pubHex, createdAt: m[label]?.createdAt || Date.now(), lastUsed: Date.now() };
     savePrfMap(m);
     const priv = bytesToHex(r.priv); r.priv.fill(0);
-    setKey({ mode: 'passkey', priv, pubHex, label, credentialId: r.credentialId });
+    setKey({ mode: 'passkey', priv, ...v2Of(r.v2Root), pubHex, label, credentialId: r.credentialId });
     pqNudge(priv, pubHex);
   },
   async newPasskey({ signal } = {}) {
@@ -2380,7 +2389,7 @@ const open = {
     m[label] = { credentialId: r.credentialId, pubkey: r.pubHex, createdAt: Date.now(), lastUsed: Date.now() };
     savePrfMap(m);
     const priv = bytesToHex(r.priv); r.priv.fill(0);
-    setKey({ mode: 'passkey', priv, pubHex: r.pubHex, label, credentialId: r.credentialId });
+    setKey({ mode: 'passkey', priv, ...v2Of(r.v2Root), pubHex: r.pubHex, label, credentialId: r.credentialId });
     pqNudge(priv, r.pubHex);
   },
   async btc(k, { wallet, signal } = {}) {
@@ -2562,8 +2571,33 @@ function signIn(id, first = 'eth') {
   </div>`;
 }
 let signing = false, cancelSign = null, signStep = null, walletConnectApproval = null, walletConnectChoice = null;
-const SIGN_SAY = { account: 'Reading your wallet…', connect: 'Connect in your wallet.', sign: 'Sign the message in your wallet.', confirm: 'Sign once more to confirm.' };
+const SIGN_SAY = { account: 'Reading your wallet…', connect: 'Connect in your wallet.', sign: 'Sign the message in your wallet.', confirm: 'Sign once more to confirm.', 'sign-v2': 'Sign the v2 wallet message in your wallet. It is a different message from the sign-in one.' };
 const signWords = (x, i) => (SIGN_SAY[x] ? `${SIGN_SAY[x]}${i?.of === 2 ? `${x === 'sign' ? ' The first time asks twice, so the same key opens every time.' : ''} Step ${x === 'confirm' ? 2 : 1} of 2.` : ''}` : '');
+// The v2 key (starfish-spec's v2Resign, for pool v2): an Ethereum sign-in does not ask for it, so the page holds a sign-in without it until the
+// v2 wallet is opened. An Ethereum wallet then signs ONE message, the v2 one, and the page keeps its root in memory only; a passkey opens again
+// with its touch (the same one that signs in gives the v2 root).
+const V2_RESIGN = ['eth', 'passkey'];
+const v2CanResign = () => V2_RESIGN.includes(S.key?.mode);
+async function v2Resign({ onStep, signal } = {}) {
+  const k = S.key;
+  if (!k || !v2CanResign()) throw Object.assign(new Error('This sign-in gives no v2 key.'), { said: true });
+  if (signing) throw Object.assign(new Error('Another sign-in is open. Finish or cancel it first.'), { said: true });
+  signing = true;
+  const ac = new AbortController();
+  const stop = new Promise((_, no) => {
+    const off = () => { ac.abort(); no(Object.assign(new Error('Cancelled in your wallet.'), { code: 4001 })); };
+    cancelSign = off;
+    if (signal?.aborted) off(); else signal?.addEventListener('abort', off, { once: true });
+  });
+  signStep = (x, i) => { const t = signWords(x, i); if (t) onStep?.(t); };
+  try {
+    if (k.mode === 'eth') {
+      const root = await Promise.race([evm.deriveV2Root({ pick: pickWallet, expect: k.address, signal: ac.signal, onStep: (x, i) => signStep?.(x, i) }), stop]);
+      if (S.key === k) k.v2Root = root;   // this tab's memory only: setKey and tabKeyWrite keep it out of both stores
+      else root?.fill?.(0);               // the sign-in changed meanwhile: the key is not this one's
+    } else await Promise.race([open[k.mode](k, { signal: ac.signal }), stop]);
+  } finally { signing = false; cancelSign = null; signStep = null; }
+}
 const SIGN_FIRST = { eth: 'Reading your wallet…', btc: 'Sign in your Bitcoin wallet. The first time, twice.', ext: 'Sign in your Bitcoin wallet.', passkey: 'Use your passkey when your browser asks.', local: 'Opening the key saved in this browser…' };
 const walletStatusStep = (step, info, name) => {
   if (step === 'account') return ['Checking your wallet', 'Getting your account ready to sign in.'];
@@ -16649,15 +16683,20 @@ window.addEventListener('hashchange', route);
 if (TACP.on) tacPageSet(true);
 viewTitle();
 // Pool v2 (preview, off unless ?poolv2=1 or localStorage "tacit-pool-v2" is "1"): its card after the balances, keyed by the sign-in's v2 root
-// (never the earlier Tacit key; a sign-in without one shows that), its chain reads on the private route and its spends through __tacitRelayFetch
-if (new URLSearchParams(location.search).get('poolv2') === '1' || (() => { try { return localStorage.getItem('tacit-pool-v2') === '1'; } catch { return false; } })()) {
-  import('/pool-v2/card.js').then((m) => {
+// (never the earlier Tacit key itself: dapp/pool-v2/root.js; a sign-in without one shows that, and one that can give it has a button that asks:
+// v2Resign), its chain reads on the private route and its spends through __tacitRelayFetch. Mounted again when the sign-in changes.
+if (poolV2Enabled()) {
+  Promise.all([import('/pool-v2/card.js'), import('/pool-v2/root.js'), import('/tacit-chain-root.js')]).then(([m, r, cr]) => {
     const sec = document.createElement('section');
     sec.id = 'pool-v2';
     sec.setAttribute('aria-label', 'Private pool v2');
     const at = $('#dash');
     if (at) at.after(sec); else document.body.append(sec);
-    m.mountPoolV2Card(sec, { getRoot: () => S.key?.v2Root ?? null, getProvider: () => window.ethereum ?? null });
+    const host = { getRoot: () => r.v2RootOf(S.key, cr.keptRoot), getProvider: () => window.ethereum ?? null, resign: v2Resign, canResign: v2CanResign };
+    let shownFor;
+    // again only when the sign-in, or whether it gives a root, has changed
+    PV2.remount = () => { const k = `${S.key?.pubHex ?? ''}:${r.v2RootOf(S.key, cr.keptRoot) ? 1 : 0}`; if (k === shownFor) return; shownFor = k; m.mountPoolV2Card(sec, host); };
+    PV2.remount();
   }).catch(() => {});
 }
 if (document.documentElement.dataset.page === 'spx') {

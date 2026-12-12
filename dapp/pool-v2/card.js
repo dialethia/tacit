@@ -60,7 +60,8 @@ const CSS = `.pv2{border:1px solid var(--line,#ddd);border-radius:12px;padding:1
 .pv2 .pv2-st{min-height:1.3em;font-size:.85rem}.pv2 .pv2-st.err{color:#b3261e}`;
 
 /**
- * Mounts the card in `el`. host: { getRoot() -> Uint8Array(32) | null, getProvider() -> EIP-1193 | null, config?, fetchRpc?, snarkjs? }.
+ * Mounts the card in `el`. host: { getRoot() -> Uint8Array(32) | null, getProvider() -> EIP-1193 | null, resign?({ onStep }) and canResign?()
+ * (the page's v2Resign: a sign-in that can give the v2 root asks for it), config?, fetchRpc?, snarkjs? }.
  * Returns { refresh, wallet() }.
  */
 export function mountPoolV2Card(el, host = {}) {
@@ -74,7 +75,22 @@ export function mountPoolV2Card(el, host = {}) {
   if (!config) { card.innerHTML = '<h2 id="pv2-h">Private pool v2</h2><p>Pool v2 is not deployed on this network yet.</p>'; return { refresh: async () => {}, wallet: () => null }; }
   const root = host.getRoot?.();
   if (!root) {
-    card.innerHTML = '<h2 id="pv2-h">Private pool v2</h2><p>This sign-in gives no v2 key. Sign in with a synced passkey or an Ethereum wallet to use pool v2.</p>';
+    // a sign-in that can give the v2 root asks for it here (host.resign: the page's v2Resign): one signature of the v2 message, or a passkey touch
+    const can = typeof host.resign === 'function' && !!host.canResign?.();
+    card.innerHTML = can
+      ? '<h2 id="pv2-h">Private pool v2</h2><p>Pool v2 needs your v2 key. An Ethereum wallet signs one message for it, which is not the sign-in message; a passkey asks for one more touch. The key stays in this tab and is not saved.</p><button type="button" data-pv2="unlock">Unlock pool v2</button><div class="pv2-st" data-pv2="unlock-st" aria-live="polite"></div>'
+      : '<h2 id="pv2-h">Private pool v2</h2><p>This sign-in gives no v2 key. Sign in with a synced passkey or an Ethereum wallet to use pool v2.</p>';
+    if (can) {
+      const btn = card.querySelector('[data-pv2="unlock"]'), st = card.querySelector('[data-pv2="unlock-st"]');
+      btn.addEventListener('click', async () => {
+        btn.disabled = true; st.className = 'pv2-st'; st.textContent = '';
+        try { await host.resign({ onStep: (t) => { st.textContent = t; } }); } catch (e) {
+          btn.disabled = false; st.className = 'pv2-st err'; st.textContent = e?.code === 4001 ? 'Cancelled.' : String(e?.message || e);
+          return;
+        }
+        if (card.isConnected) mountPoolV2Card(el, host); // a passkey's new sign-in has mounted the card again already
+      });
+    }
     return { refresh: async () => {}, wallet: () => null };
   }
 
