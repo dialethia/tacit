@@ -24,7 +24,9 @@ export const POOL_V2_DEPLOYMENTS = Object.freeze({
       swapRouter: '0x5A3085D3e74a198447bABaa507A8196511d75126', boxes: '0x63429882Ca2ba28F7BdA9D8535Da4117a7829e42', adapter: '0x90968aeBd4cda4EA2e2dCE7f1a78489129ED70eB', v2Router: null,
     }),
     rpc: 'https://ethereum-sepolia-rpc.publicnode.com', keeper: null, api: 'https://api.tacit.finance',
-    wasm: null, wasmSha256: null, zkey: null, zkeySha256: null,
+    // pinned on Filebase by tools/pool-v2/pin-dev-artifacts.sh (read back through the gateway and checked against these sha256s)
+    wasm: 'https://ipfs.filebase.io/ipfs/QmRQCCBRgHDrHg4r1PvEuZEALCcbRF1Pvjq7w4R9uKVxxn', wasmSha256: '3f8a88f6e79a45b8742e2eaa447f3ad26e0aa541b29fd3db95645fb567c1fb21',
+    zkey: 'https://ipfs.filebase.io/ipfs/QmePRaRzs1VygvDThbowZmYHx4MBBckYC2TM9n7f9fMCZU', zkeySha256: '9375fb3a349b47ef02874e7bd8272b8422c02d1a072a541245737cf3b30c14ba',
   }),
 });
 
