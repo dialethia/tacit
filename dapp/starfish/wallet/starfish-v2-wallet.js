@@ -716,11 +716,11 @@ function depositRefusal(reason) {
   if (['the mempool is full', 'too many spends wait on deposits not yet made',
     'this address already has as many spends waiting on deposits not yet made as it may',
     'this address already has as many spends waiting as it may'].includes(reason))
-    return `The Starfish node has no room for this deposit right now. ${stage} Wait for another block before trying again.`;
+    return `The Starfish node has no room for this deposit right now. ${stage} Check your activity and try again later.`;
   if (typeof reason === 'string' && /^it tips [0-9]+ units of (ETH|TAC|DAI|wstETH), less than the [0-9]+ this leader takes$/.test(reason))
     return `The Starfish node requires a higher fee. ${stage} Refresh the quote and review the fee.`;
   if (reason === "the spend's proof does not verify" || reason === 'more bytes than the landing contract queues')
-    return `The Starfish node rejected the deposit proof. ${stage} Reload the page to prepare a new proof.`;
+    return `The Starfish node rejected the deposit proof. ${stage} Starting a new deposit will prepare a new proof.`;
   return `The Starfish node rejected this deposit request (400). ${stage} Check your activity for earlier attempts before trying again.`;
 }
 
@@ -953,8 +953,8 @@ function sendFailureText(e, asset) {
   if (e?.lowFunds || /insufficient funds|exceeds the balance|insufficient balance|not enough funds/i.test(m)) return Number(asset) === 1 ? 'Not enough ETH for this deposit and its network fee. Nothing was sent.' : 'Not enough ETH to pay the network fee. Nothing was sent.';
   let known = ''; try { known = typeof cfg.revertText === 'function' ? cfg.revertText(e) || '' : ''; } catch {}
   if (known) return `${String(known).replace(/\s+$/, '')} Nothing was sent.`;
-  if (/out of gas|intrinsic gas|unpredictable_gas_limit|gas required exceeds/i.test(m)) return 'Your wallet reported a gas problem. Check your wallet activity for this deposit before trying again.';
-  if (/revert|always failing/i.test(m)) return 'Ethereum refused this deposit according to your wallet. Check your wallet activity before requesting a new quote.';
+  if (/out of gas|intrinsic gas|unpredictable_gas_limit|gas required exceeds|cannot estimate gas|gas limit too (high|low)|max fee per gas less than block base fee/i.test(m)) return 'Your wallet reported a gas problem. Check your wallet activity before trying again.';
+  if (/revert|always failing/i.test(m)) return 'Ethereum refused this deposit step. Check your wallet activity before trying again.';
   if (/failed to fetch|network|load failed|timed? ?out|timeout|rate.?limit|too many requests|\b[45]\d\d\b|rpc|archive|storage|estimate ?gas|gas required|econn|offline/i.test(m)) return 'Your wallet could not reach Ethereum to set up this deposit. Nothing was sent. Try again in a moment.';
   return 'Your wallet could not send the deposit. Nothing was sent. Try again.';
 }

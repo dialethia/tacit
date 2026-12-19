@@ -51,12 +51,13 @@ T.configure({
 let status = 400, reason;
 for (const [response, expected] of [
   ['the mempool is full', /no room/],
-  ['too many spends wait on deposits not yet made', /another block/],
+  ['too many spends wait on deposits not yet made', /try again later/],
   ['this address already has as many spends waiting on deposits not yet made as it may', /no room/],
   ['this address already has as many spends waiting as it may', /no room/],
   ['it tips 1 units of TAC, less than the 2 this leader takes', /review the fee/],
   ["the spend's proof does not verify", /rejected the deposit proof/],
   ['more bytes than the landing contract queues', /rejected the deposit proof/],
+  ['it tips 1 units of TAC, less than the 2 this leader takes https://private.invalid', /request \(400\)/],
   ['the mempool is full https://private.invalid', /request \(400\)/],
   [null, /request \(400\)/],
   [{ message: 'private' }, /request \(400\)/],
@@ -76,8 +77,13 @@ reason = 'the mempool is full';
 await assert.rejects(T.announce(spentFor(1n, 1n)), e => e.nodeReason === reason && !e.said);
 status = 503;
 await assert.rejects(T.deposit(wallet, 2, 50_000_000_000n, { confirm: async () => true }), /node returned 503/);
-for (const message of ['out of gas', 'intrinsic gas too low', 'UNPREDICTABLE_GAS_LIMIT', 'gas required exceeds allowance']) {
+for (const message of ['out of gas', 'intrinsic gas too low', 'UNPREDICTABLE_GAS_LIMIT', 'gas required exceeds allowance',
+  'cannot estimate gas', 'gas limit too high', 'gas limit too low', 'max fee per gas less than block base fee']) {
   const text = T.sendFailureText(Error(message + ' https://private.invalid'), 1, 'prepare');
   assert.match(text, /gas problem.*wallet activity/);
-  assert.doesNotMatch(text, /private|cap|rate|nothing moved/i);
+  assert.doesNotMatch(text, /private|cap|rate|nothing moved|for this deposit/i);
 }
+
+const approval = T.sendFailureText(Error('execution reverted'), 3, 'prepare');
+assert.match(approval, /deposit step.*wallet activity/);
+assert.doesNotMatch(approval, /new quote|nothing moved/i);
