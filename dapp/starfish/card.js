@@ -4,7 +4,7 @@ import { walletRpcFetch, apiFetch } from '/private-route.js?cb=bb913964';
 import { sharePrice, depositsRead } from '/starfish/tracker-core.js?cb=5a513525';
 import { moveOpen, tornadoOpen } from '/starfish/wallet/config.js?cb=32e13e24';
 import { keep, forget, recall } from '/starfish/wallet/remember.js?cb=fcfa700d';
-import { V2_ALPHA, V2_ASSETS, V2_CONTRACTS, VALUE_DECIMALS, assetOf, classifyRecipient, feeShown, formatValue, parseUnits, readV2Fee, readV2State } from '/starfish/wallet/starfish-v2.js?cb=b703d1e7';
+import { V2_ALPHA, V2_ASSETS, V2_CONTRACTS, VALUE_DECIMALS, assetOf, classifyRecipient, feeShown, formatValue, parseUnits, readV2Fee, readV2State } from '/starfish/wallet/starfish-v2.js?cb=e9b28161';
 
 const $ = (id) => document.getElementById(id);
 const card = $('sf-card');
@@ -39,7 +39,7 @@ function showRevert(hash) {
 // The wallet and its host, made once, on the first Connect.
 function load() {
   return (lib ||= Promise.all([
-    import('/vendor/tacit-deps.min.js'), import('/evm-wallet.js?cb=cd64dca0'), import('/json-rpc.js?cb=03f17406'), import('/starfish/wallet/starfish-v2-wallet.js?cb=8e09ed0c'),
+    import('/vendor/tacit-deps.min.js'), import('/evm-wallet.js?cb=cd64dca0'), import('/json-rpc.js?cb=03f17406'), import('/starfish/wallet/starfish-v2-wallet.js?cb=3d689aee'),
   ]).then(([d, ew, jr, wm]) => {
     const routed = walletRpcFetch(1);
     const logsRoute = walletRpcFetch(1);   // the block records are read through the route too, on a route of their own: when a heavy log read fails it, only log reads rest, not the card's other reads
@@ -191,7 +191,31 @@ function progressAt(t0, sent) {
   const left = Math.ceil((1 - t) * USUAL / 60e3);
   return { p, label, left: t >= 1 ? `${Math.floor(t * USUAL / 60e3)} min so far` : left <= 1 ? 'about a minute' : `~${left} min` };
 }
+// Time alone cannot tell us whether Ethereum mined a deposit or Starfish included it.
+// Show extra help after the usual 5–20 minute block interval, never a timeout or a retry.
+function depositWait(r) {
+  const mined = r.mined === true && r.state === 'waiting';
+  const stage = mined ? 'Mined on Ethereum · awaiting Starfish' : r.txHash ? 'Ethereum confirmation not yet seen' : 'Deposit not yet verified';
+  const help = mined
+    ? 'Your wallet has not yet seen this deposit in a Starfish block. Refresh your private balances. Do not deposit again while it is pending.'
+    : !r.txHash ? 'No transaction hash is available here. Check your Starfish wallet before making another deposit.'
+    : 'Check your Ethereum wallet activity first. If the transaction succeeded, refresh your Starfish balances. Do not deposit again while the outcome is unclear.';
+  const at = Number(r.at);
+  return `<section data-deposit-at="${Number.isFinite(at) && at > 0 ? at : 0}"><div class="sfc-prog"><p><span>${stage}</span><em></em></p></div>
+    <p data-help hidden>${help} <a href="/starfish/wallet/">Open wallet</a></p></section>`;
+}
 function tickBars() {
+  for (const el of document.querySelectorAll('#sfc-acts [data-deposit-at]')) {
+    const at = Number(el.dataset.depositAt);
+    const minutes = Math.floor((Date.now() - at) / 60_000);
+    const known = at > 0 && minutes >= 0;
+    const time = known ? (minutes ? `${minutes} min so far` : 'less than 1 min') : '';
+    const clock = el.querySelector('em');
+    if (clock.textContent !== time) clock.textContent = time;
+    const help = el.querySelector('p[data-help]');
+    const hidden = known && minutes < 20;
+    if (help.hidden !== hidden) help.hidden = hidden;
+  }
   for (const el of document.querySelectorAll('#sfc-acts [data-t0]')) {
     const { p, label, left } = progressAt(Number(el.dataset.t0), el.hasAttribute('data-sent'));
     el.querySelector('i').style.transform = `scaleX(${p.toFixed(4)})`;
@@ -217,6 +241,7 @@ function paintActs() {
       ? `<p data-bad>${ENDED[r.state]}${r.state === 'failed' && r.kind === 'deposit' ? ` <a href="${RECOVERY}">Open deposit recovery</a>` : r.state === 'reclaimable' ? ' <a href="/starfish/wallet/">Open wallet</a>' : ''}</p>`
       : r.state === 'landed'
         ? '<div class="sfc-prog" data-done><b><i></i></b><p><span>Done</span><em></em></p></div>'
+        : r.kind === 'deposit' ? depositWait(r)
         : `<div class="sfc-prog" data-t0="${since(r)}"${r.state === 'sent' ? ' data-sent' : ''}><b><i></i></b><p><span></span><em></em></p></div>`;
     const tx = /^0x[0-9a-f]{64}$/i.test(r.txHash || '') ? `<p><a href="https://etherscan.io/tx/${r.txHash}" target="_blank" rel="noopener noreferrer">View transaction</a></p>` : '';
     const x = r.state === 'sent' || r.state === 'waiting' || r.state === 'open' ? '' : `<button type="button" data-dismiss="${String(r.id).replace(/[^\w-]/g, '')}" aria-label="Dismiss">\u00d7</button>`;
@@ -294,7 +319,7 @@ async function publishName() {
   if (!/^[a-z0-9-]+(\.[a-z0-9-]+)*\.wei$/.test(name)) { say('Enter a name like alice.wei.', { bad: true }); return; }
   S.busy = true; say(''); paint();
   try {
-    const [{ postV2Address }, d] = await Promise.all([import('/starfish/wallet/starfish-v2.js?cb=b703d1e7'), import('/vendor/tacit-deps.min.js')]);
+    const [{ postV2Address }, d] = await Promise.all([import('/starfish/wallet/starfish-v2.js?cb=e9b28161'), import('/vendor/tacit-deps.min.js')]);
     const w = wallet(), short = await w.shortAddress();
     await postV2Address(await w.address());
     const enc = new TextEncoder(), hx = (b) => d.bytesToHex(b);
@@ -546,7 +571,7 @@ function paintMoving() {
   $('sfc-amt-label').textContent = 'You move';
   $('sfc-who').textContent = S.address ? short(S.address) : '';
   card.querySelectorAll('[data-asset]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.asset === 'tac-v1')));
-  (moveLoad ||= import('/starfish/wallet/move.js?cb=94a8e5e3')).then((m) => {
+  (moveLoad ||= import('/starfish/wallet/move.js?cb=7012aed5')).then((m) => {
     if (!moving()) return;
     m.mountMove(panel, {
       wallet, address: () => S.address, provider: () => S.provider, amount: moveAmount,
@@ -587,7 +612,7 @@ function paintGift() {
   if (on) card.dataset.gift = S.gift; else delete card.dataset.gift;
   $('sfc-giftlink').hidden = !(S.tab === 'send' && giftOpen() && !on);
   if (!on) { if (panel.firstChild) giftLoad?.then((m) => m.leaveGift(panel), () => {}); return; }
-  (giftLoad ||= import('/starfish/wallet/gift-ui.js?cb=3f3ba05f')).then((m) => {
+  (giftLoad ||= import('/starfish/wallet/gift-ui.js?cb=3faf9d2c')).then((m) => {
     if (!gifting()) return;
     if (S.gift === 'claim') m.mountClaimGift(panel, giftEnv(), location.hash); else m.mountMakeGift(panel, giftEnv());
   }, () => { giftLoad = null; say('This could not be loaded. Check your connection and try again.', { bad: true }); });

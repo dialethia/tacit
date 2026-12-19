@@ -226,6 +226,8 @@ function acceptedTiming(progress) {
   const estimate = Number(progress.estimateSeconds || V2_DEFAULT_BLOCK_SECONDS);
   const waited = elapsed < 60 ? 'less than 1 min' : `${Math.floor(elapsed / 60)} min`;
   const pastEstimate = elapsed >= estimate;
+  if (progress.kind === 'deposit' && elapsed >= 20 * 60)
+    return { title: `Deposit not yet verified · ${waited} so far`, pastEstimate, longDeposit: true };
   const title = pastEstimate ? `Accepted, waiting for a block · ${waited} so far` : `Accepted · ${waited} so far`;
   return { title, pastEstimate };
 }
@@ -298,7 +300,9 @@ function progressPanel(label, progress) {
   } else if (progress.stage === 'accepted') {
     const timing = acceptedTiming(progress);
     title = timing.title;
-    detail = progress.kind === 'deposit'
+    detail = timing.longDeposit
+      ? 'The node accepted the proof. Check the transaction in your Ethereum wallet. If it succeeded, refresh your private balances to check for a Starfish block. Do not deposit again while the outcome is unclear.'
+      : progress.kind === 'deposit'
       ? 'The node accepted the proof. Check your Ethereum wallet for the transaction status.' + (timing.pastEstimate ? ' While it is pending, you do not need to resend.' : '')
       : (timing.pastEstimate ? 'Blocks land every 5 to 20 minutes and take the spends in line. Yours is in the queue and safe: you do not need to resend. ' : '') + 'The node checked the proof and the notes. Your spent notes are locked, so they cannot be spent twice.';
     const forceReady = progress.forceReady || Date.now() >= Number(progress.acceptedAt || 0) + V2_FORCE_DELAY_SECONDS * 1000;

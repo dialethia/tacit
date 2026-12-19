@@ -35,11 +35,17 @@ try {
   const account = { innerHTML: '' };
   m.ui.render({ accountRoot: { querySelector: () => account, addEventListener: () => {} } });
   assert.match(account.innerHTML, /Incoming, waiting to land · 0\.003 ETH/);
-  for (const seconds of [299, 300, 630, 2700]) {
+  for (const seconds of [299, 300, 630, 1199, 1200, 2700, 4200]) {
     Date.now = () => start + seconds * 1000;
     m.ui.render();
-    assert.equal(m.html().includes('Accepted, waiting for a block'), seconds >= 300);
-    assert.equal(m.html().includes('you do not need to resend'), seconds >= 300);
+    if (seconds >= 1200) {
+      assert.match(m.html(), /Deposit not yet verified/);
+      assert.match(m.html(), /Ethereum wallet.*refresh your private balances.*Do not deposit again/);
+      assert.doesNotMatch(m.html(), /in the queue and safe|role="progressbar"/);
+    } else {
+      assert.equal(m.html().includes('Accepted, waiting for a block'), seconds >= 300);
+      assert.equal(m.html().includes('you do not need to resend'), seconds >= 300);
+    }
     assert.ok(m.html().includes(`${Math.floor(seconds / 60)} min so far`));
     assert.doesNotMatch(m.html(), /landing in ~|aria-valuenow="94"/);
   }
