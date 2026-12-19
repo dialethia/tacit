@@ -709,10 +709,30 @@ async function proveFitting(build, options = {}, post = null) {
   }
   throw said(`Proving this spend gave ${attempts.length} proofs, each over the ${limit} bytes Ethereum takes for a forced entry (${attempts.join(', ')} bytes). Nothing was sent. Try again, or send a smaller amount.`, { proofSizes: attempts, limit });
 }
+// Only the initial deposit post precedes the wallet send. A repost may already have a transaction.
+// Match the node's known refusals exactly. Never display its raw response.
+function depositRefusal(reason) {
+  const stage = 'Your wallet was not asked to send this deposit transaction.';
+  if (['the mempool is full', 'too many spends wait on deposits not yet made',
+    'this address already has as many spends waiting on deposits not yet made as it may',
+    'this address already has as many spends waiting as it may'].includes(reason))
+    return `The Starfish node has no room for this deposit right now. ${stage} Wait for another block before trying again.`;
+  if (typeof reason === 'string' && /^it tips [0-9]+ units of (ETH|TAC|DAI|wstETH), less than the [0-9]+ this leader takes$/.test(reason))
+    return `The Starfish node requires a higher fee. ${stage} Refresh the quote and review the fee.`;
+  if (reason === "the spend's proof does not verify" || reason === 'more bytes than the landing contract queues')
+    return `The Starfish node rejected the deposit proof. ${stage} Reload the page to prepare a new proof.`;
+  return `The Starfish node rejected this deposit request (400). ${stage} Check your activity for earlier attempts before trying again.`;
+}
+
 async function announce(spent, options = {}, wait = true) {
   checkForcedFits(spent.payload());
   const payload = hex(spent.payload());
-  const posted = await postV2Spend(payload, options.announce);
+  let posted;
+  try { posted = await postV2Spend(payload, options.announce); }
+  catch (e) {
+    if (!options.directDeposit || e?.status !== 400) throw e;
+    throw said(depositRefusal(e.nodeReason), { status: 400 });
+  }
   const short = options.short || null;
   const record = { id: statusId(posted?.id), payload, announce: options.announce || null, acceptedAt: Date.now(), short, ...(options.pending || {}) };
   if (record.id && short) {
@@ -933,7 +953,8 @@ function sendFailureText(e, asset) {
   if (e?.lowFunds || /insufficient funds|exceeds the balance|insufficient balance|not enough funds/i.test(m)) return Number(asset) === 1 ? 'Not enough ETH for this deposit and its network fee. Nothing was sent.' : 'Not enough ETH to pay the network fee. Nothing was sent.';
   let known = ''; try { known = typeof cfg.revertText === 'function' ? cfg.revertText(e) || '' : ''; } catch {}
   if (known) return `${String(known).replace(/\s+$/, '')} Nothing was sent.`;
-  if (/revert|out of gas|intrinsic gas|unpredictable_gas_limit|always failing/i.test(m)) return 'Ethereum refused this deposit when your wallet checked it, so nothing moved. The pool rate or the cap may have just changed. Press again for a fresh quote.';
+  if (/out of gas|intrinsic gas|unpredictable_gas_limit|gas required exceeds/i.test(m)) return 'Your wallet reported a gas problem. Check your wallet activity for this deposit before trying again.';
+  if (/revert|always failing/i.test(m)) return 'Ethereum refused this deposit according to your wallet. Check your wallet activity before requesting a new quote.';
   if (/failed to fetch|network|load failed|timed? ?out|timeout|rate.?limit|too many requests|\b[45]\d\d\b|rpc|archive|storage|estimate ?gas|gas required|econn|offline/i.test(m)) return 'Your wallet could not reach Ethereum to set up this deposit. Nothing was sent. Try again in a moment.';
   return 'Your wallet could not send the deposit. Nothing was sent. Try again.';
 }
@@ -1027,7 +1048,7 @@ async function deposit(wallet, asset, amount, options = {}) {
   // hour, then it is refused, so one that is never followed by its transaction costs nothing.) The page is told 'accepted' only once the transaction is out.
   const short = wallet.shortAddress();
   const quiet = { ...options, onStage: (stage, info) => { if (stage !== 'accepted') options.onStage?.(stage, info); } };
-  const posted = await announce(built.spent, { ...quiet, short, pending: { asset: Number(asset), amount: String(amount), kind: 'deposit', reclaim: { asset: assetWord(built.asset), shares: String(spent_shares(built.spent)), amount: String(built.spent.depositAmount()), body: hex(body), refund: hex(built.refund) } } }, false);
+  const posted = await announce(built.spent, { ...quiet, directDeposit: true, short, pending: { asset: Number(asset), amount: String(amount), kind: 'deposit', reclaim: { asset: assetWord(built.asset), shares: String(spent_shares(built.spent)), amount: String(built.spent.depositAmount()), body: hex(body), refund: hex(built.refund) } } }, false);
   options.onStage?.('wallet', { ...posted.pending });
   let txHash;
   try { txHash = await sendTx({ to, data, value, label: `Shield ${tokenName(built.asset)} into Starfish` }); }
