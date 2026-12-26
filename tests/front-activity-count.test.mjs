@@ -7,7 +7,7 @@ import { runInNewContext } from 'node:vm';
 const read = path => readFileSync(new URL('../dapp/' + path, import.meta.url), 'utf8');
 const main = read('front/main.js');
 const part = (a, b) => main.slice(main.indexOf(a), main.indexOf(b, main.indexOf(a)));
-const code = part('const NUMS_KEY =', 'const refreshNums =') +
+const code = part('const grp =', ';\n') + ';\n' + part('const NUMS_KEY =', 'const refreshNums =') +
   part('const plSum =', 'function sfPaint') + part('function plHero()', 'const HFARM =') +
   part('async function tideYieldLoad()', 'function tideYieldKick()')
     .replace(/const \[t, l\] = await Promise.all.*?;/, 'const [t, l] = tideModules;');
@@ -21,7 +21,7 @@ function page(store = new Map()) {
     Date: class extends Date { static now() { return now; } }, within: () => null, fmt: String,
     document: { querySelectorAll: () => [] }, fmsPaint() {}, sfPaint: () => api.plHero(),
     tideModules: [{ tideLive: async () => true, chainOf: () => ({}), selectors: async () => ({}),
-      nodeGet: async () => ({ json: { nullifiers: 9 } }) }, { slotsOf: () => ({}) }],
+      nodeGet: async () => ({ json: { nullifiers: 9 } }) }, { onceReader: reader => reader, slotsOf: () => ({}) }],
     $: q => q === '#hero-pl-n' ? hero : null,
     $$: q => q === '[data-activity]' ? [detail] : [count],
     plStats: () => ({ all: 0, activity: api.poolActivity() }),
